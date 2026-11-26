@@ -1,21 +1,21 @@
 # GNOME WireGuard Manager
 
-Менеджер существующих подключений WireGuard для GNOME. Служба обнаруживает профили NetworkManager и конфигурации `wg-quick`, для которых доступна служба `wg-quick@.service`. Подключения управляются из окна GTK или меню Quick Settings.
+Manage existing WireGuard connections from GNOME Quick Settings or a GTK settings window. The service discovers NetworkManager WireGuard profiles and configurations managed by the `wg-quick@.service` systemd unit.
 
-Реализован первый рабочий сценарий из [ТЗ](docs/todo.md). GeoIP, раздельное туннелирование, профили маршрутизации, DNS и Kill Switch запланированы в ТЗ.
+The current version supports discovering, connecting, and disconnecting WireGuard profiles. The [project specification](docs/todo.md) covers planned features including GeoIP, split tunneling, routing profiles, DNS policy, and a kill switch.
 
-## Структура
+## Project layout
 
-- `src/common/` — общие типы Rust для службы и приложения.
-- `src/daemon/` — системная служба Rust, управление подключениями и проверка полномочий через Polkit.
-- `src/settings/` — приложение Rust с GTK4 и Libadwaita.
-- `src/extension/` — расширение GNOME Shell на GJS.
-- `data/` — файлы системной установки.
-- `docs/` — техническое задание.
+- `src/common/` holds Rust types shared by the service and the settings app.
+- `src/daemon/` contains the Rust system service for connection management and Polkit authorization.
+- `src/settings/` contains the Rust settings app built with GTK4 and Libadwaita.
+- `src/extension/` contains the GNOME Shell extension written in GJS.
+- `data/` contains system installation files.
+- `docs/` contains the project specification.
 
-## Сборка
+## Build and install
 
-Нужны Rust и Cargo, Meson, Ninja и файлы разработки GTK4 и Libadwaita. Для запуска нужны systemd, системная шина D-Bus и Polkit, а также NetworkManager или WireGuard с `wg-quick`. Метаданные расширения указывают GNOME Shell 51.
+To build the project, install Rust, Cargo, Meson, Ninja, and the GTK4 and Libadwaita development packages. To run it, you need systemd, the system D-Bus, Polkit, and either NetworkManager or WireGuard with `wg-quick`. The extension targets GNOME Shell 51.
 
 ```sh
 cargo test --locked --workspace
@@ -25,17 +25,17 @@ sudo meson install -C build
 sudo systemctl daemon-reload
 ```
 
-Служба запускается по запросу D-Bus. Включить расширение можно в приложении «Расширения» после повторного входа в сеанс GNOME. Идентификатор расширения — `wireguard-manager@gnomewireguard.github.io`. Окно настроек запускается из меню приложений или командой `vpn-manager-settings`.
+D-Bus starts the service on demand. After signing back in to GNOME, enable `wireguard-manager@gnomewireguard.github.io` in the Extensions app. Open WireGuard Manager from the app launcher or run `vpn-manager-settings`.
 
-Для сборки только службы используйте `meson setup build-daemon --prefix=/usr -Dsettings=false -Dextension=false` или `cargo test --locked -p vpn-manager-daemon`. Расширение можно установить отдельно через Meson с параметрами `-Ddaemon=false -Dsettings=false`.
+To configure a daemon-only build, run `meson setup build-daemon --prefix=/usr -Dsettings=false -Dextension=false`. To test only the daemon, run `cargo test --locked -p vpn-manager-daemon`. To install the extension separately, configure Meson with `-Ddaemon=false -Dsettings=false`.
 
-## Проверка на установленной системе
+## Verify the installation
 
-Запрос списка подключений читает метаданные профилей:
+List the WireGuard profiles the service can see with the following read-only command.
 
 ```sh
 busctl --system call io.github.gnomewireguard.Manager \
   /io/github/gnomewireguard/Manager io.github.gnomewireguard.Manager GetConnections
 ```
 
-В окне или Quick Settings выберите существующий профиль. Подключение и отключение запрашивают подтверждение администратора через Polkit. Журнал службы доступен через `journalctl -u vpn-manager.service`.
+Select an existing profile in the settings window or Quick Settings. Polkit prompts for administrator authentication when you connect or disconnect. View the service log with `journalctl -u vpn-manager.service`.
