@@ -1,0 +1,10 @@
+[Unit]
+Description=GNOME WireGuard Manager
+
+[Service]
+Type=dbus
+BusName=io.github.gnomewireguard.Manager
+ExecStart=@DAEMON@
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true

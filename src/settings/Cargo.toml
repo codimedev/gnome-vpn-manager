@@ -1,0 +1,10 @@
+[package]
+name = "vpn-manager-settings"
+version = "0.1.0"
+edition.workspace = true
+
+[dependencies]
+vpn-common.workspace = true
+serde_json.workspace = true
+gtk = { package = "gtk4", version = "0.9" }
+adw = { package = "libadwaita", version = "0.7" }

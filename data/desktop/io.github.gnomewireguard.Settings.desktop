@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=WireGuard Manager
+Name[ru]=Менеджер WireGuard
+Exec=vpn-manager-settings
+Icon=network-vpn-symbolic
+Categories=Network;
+Terminal=false
