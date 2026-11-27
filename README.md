@@ -16,6 +16,14 @@ The current version supports discovering, connecting, and disconnecting WireGuar
 
 To build the project, install Rust, Cargo, Meson, Ninja, and the GTK4 and Libadwaita development packages. To run it, you need systemd, the system D-Bus, Polkit, and either NetworkManager or WireGuard with `wg-quick`. The extension targets GNOME Shell 51.
 
+From the repository root, run the installer. It builds the project with Meson, uses `sudo` to install the files under `/usr`, and reloads systemd.
+
+```sh
+./install.sh
+```
+
+To build and install manually, run the following commands.
+
 ```sh
 cargo test --locked --workspace
 meson setup build --prefix=/usr
