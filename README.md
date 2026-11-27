@@ -14,7 +14,7 @@ The current version supports discovering, connecting, and disconnecting WireGuar
 
 ## Build and install
 
-To build the project, install Rust, Cargo, Meson, Ninja, and the GTK4 and Libadwaita development packages. To run it, you need systemd, the system D-Bus, Polkit, and either NetworkManager or WireGuard with `wg-quick`. The extension targets GNOME Shell 51.
+To build the project, you'll need Rust, Cargo, a C compiler, Meson, Ninja, pkg-config, and the GTK4 and Libadwaita development packages. On Arch Linux, the installer offers to install missing build dependencies through pacman. On other distributions, install those packages before running the script. To run the app, you need systemd, the system D-Bus, Polkit, and either NetworkManager or WireGuard with `wg-quick`. The extension targets GNOME Shell 51.
 
 From the repository root, run the installer. It builds the project with Meson, uses `sudo` to install the files under `/usr`, and reloads systemd.
 
