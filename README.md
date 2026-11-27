@@ -2,7 +2,7 @@
 
 Manage existing WireGuard connections from GNOME Quick Settings or a GTK settings window. The service discovers NetworkManager WireGuard profiles and configurations managed by the `wg-quick@.service` systemd unit.
 
-The current version supports discovering, connecting, and disconnecting WireGuard profiles. The [project specification](docs/todo.md) covers planned features including GeoIP, split tunneling, routing profiles, DNS policy, and a kill switch.
+The current version supports discovering, connecting, and disconnecting WireGuard profiles. Planned features include GeoIP, split tunneling, routing profiles, DNS policy, and a kill switch.
 
 ## Project layout
 
@@ -11,7 +11,6 @@ The current version supports discovering, connecting, and disconnecting WireGuar
 - `src/settings/` contains the Rust settings app built with GTK4 and Libadwaita.
 - `src/extension/` contains the GNOME Shell extension written in GJS.
 - `data/` contains system installation files.
-- `docs/` contains the project specification.
 
 ## Build and install
 
