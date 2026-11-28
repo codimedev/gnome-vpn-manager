@@ -12,4 +12,5 @@ pub trait Helper {
     fn refresh(&self, subscription_id: &str, url: &str) -> zbus::Result<String>;
     fn probe(&self, subscription_id: &str) -> zbus::Result<String>;
     fn get_status(&self) -> zbus::Result<String>;
+    fn ensure_geoip(&self) -> zbus::Result<String>;
 }

@@ -2,12 +2,14 @@
 
 use std::collections::HashMap;
 use std::net::Ipv4Addr;
+use std::path::PathBuf;
 use std::sync::Arc;
 
-use nm_v2ray_core::{parse_link, select, Probe, Server, TunOptions};
+use nm_v2ray_core::{parse_link, select, Probe, RoutingOptions, Server, TunOptions};
 use serde::Deserialize;
 use zbus::zvariant::Variant;
 
+use crate::direct::DirectApps;
 use crate::engine::{Engine, DEFAULT_ENGINE};
 use crate::helper::HelperProxy;
 use crate::plugin::{Ctx, FAILURE_CONNECT_FAILED, STATE_STARTED, STATE_STARTING, STATE_STOPPED};
@@ -29,6 +31,13 @@ struct RefreshResponse {
 struct ProbeEntry {
     id: String,
     latency_ms: Option<u32>,
+}
+
+#[derive(Deserialize)]
+struct GeoipStatus {
+    ok: bool,
+    dir: String,
+    error: Option<String>,
 }
 
 struct Ip4Plan {
@@ -87,7 +96,18 @@ pub async fn run(ctx: Arc<Ctx>, profile: VpnProfile) {
         }
     };
 
-    start_engine(&ctx, &profile, &server, latency_ms, &subscription_id).await;
+    let (routing, asset_dir) = routing_for_connect(&proxy, &profile).await;
+
+    start_engine(
+        &ctx,
+        &profile,
+        &server,
+        latency_ms,
+        &subscription_id,
+        &routing,
+        asset_dir,
+    )
+    .await;
 }
 
 async fn choose(
@@ -140,6 +160,8 @@ async fn start_engine(
     server: &Server,
     latency_ms: u32,
     subscription_id: &str,
+    routing: &RoutingOptions,
+    asset_dir: Option<PathBuf>,
 ) {
     let Some(link) = parse_link(&server.raw) else {
         fail(ctx, "cannot parse the selected server link").await;
@@ -160,9 +182,18 @@ async fn start_engine(
     let started = {
         let link = link.clone();
         let tun = tun.clone();
+        let routing = routing.clone();
         let engine_path = engine_path.clone();
+        let engine_connection_id = connection_id.clone();
         tokio::task::spawn_blocking(move || {
-            Engine::start(&connection_id, &engine_path, &link, &tun)
+            Engine::start(
+                &engine_connection_id,
+                &engine_path,
+                &link,
+                &tun,
+                &routing,
+                asset_dir.as_deref(),
+            )
         })
         .await
     };
@@ -172,6 +203,10 @@ async fn start_engine(
             let device = tun.name.clone();
             let unit = engine.unit().to_string();
             ctx.set_engine(engine);
+
+            if let Some(direct) = start_direct_apps(&connection_id, &profile.direct_apps).await {
+                ctx.set_direct(direct);
+            }
 
             let plan = ip4_plan(&tun);
 
@@ -216,6 +251,95 @@ async fn start_engine(
             fail(ctx, "cannot start the Xray engine").await;
         }
     }
+}
+
+/// Enables per-application bypass. A failure must not take the VPN down: the
+/// user keeps the tunnel and the journal explains why.
+async fn start_direct_apps(connection_id: &str, apps: &[String]) -> Option<DirectApps> {
+    if apps.is_empty() {
+        return None;
+    }
+
+    let count = apps.len();
+    let connection_id = connection_id.to_string();
+    let apps = apps.to_vec();
+    match tokio::task::spawn_blocking(move || DirectApps::start(&connection_id, &apps)).await {
+        Ok(Ok(direct)) => {
+            tracing::info!(
+                applications = count,
+                unit = direct.unit(),
+                "per-application split tunnelling enabled"
+            );
+            Some(direct)
+        }
+        Ok(Err(error)) => {
+            tracing::warn!("cannot enable per-application split tunnelling: {error}");
+            None
+        }
+        Err(error) => {
+            tracing::warn!("per-application split tunnelling task failed: {error}");
+            None
+        }
+    }
+}
+
+/// Split tunnelling from the profile: only a country explicitly enabled in the
+/// editor turns into GeoIP routing rules.
+fn routing_for(profile: &VpnProfile) -> RoutingOptions {
+    if !profile.geoip_bypass {
+        return RoutingOptions::default();
+    }
+    RoutingOptions::parse(profile.geoip_country.as_deref().unwrap_or_default())
+}
+
+/// Asks the helper for a usable `geoip.dat`.
+///
+/// When the database cannot be provided the connection still comes up, but with
+/// LAN bypass only: a missing download must not block the VPN.
+async fn routing_for_connect(
+    proxy: &HelperProxy<'_>,
+    profile: &VpnProfile,
+) -> (RoutingOptions, Option<PathBuf>) {
+    let routing = routing_for(profile);
+    if routing.is_empty() {
+        return (routing, None);
+    }
+
+    match geoip_dir(proxy).await {
+        Some(dir) => (routing, Some(dir)),
+        None => {
+            tracing::warn!("geoip.dat is unavailable; the country bypass is disabled");
+            (RoutingOptions::default(), None)
+        }
+    }
+}
+
+async fn geoip_dir(proxy: &HelperProxy<'_>) -> Option<PathBuf> {
+    let raw = match proxy.ensure_geoip().await {
+        Ok(raw) => raw,
+        Err(error) => {
+            tracing::warn!("cannot reach the subscription helper for geoip.dat: {error}");
+            return None;
+        }
+    };
+
+    let status: GeoipStatus = match serde_json::from_str(&raw) {
+        Ok(status) => status,
+        Err(_) => {
+            tracing::warn!("invalid helper response for geoip.dat");
+            return None;
+        }
+    };
+
+    if !status.ok {
+        tracing::warn!(
+            "the helper cannot provide geoip.dat: {}",
+            status.error.unwrap_or_else(|| "unknown error".to_string())
+        );
+        return None;
+    }
+
+    Some(PathBuf::from(status.dir))
 }
 
 fn ip4_plan(tun: &TunOptions) -> Option<Ip4Plan> {
@@ -325,6 +449,30 @@ async fn fail(ctx: &Ctx, message: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn profile(geoip_bypass: bool, geoip_country: Option<&str>) -> VpnProfile {
+        VpnProfile {
+            mode: nm_v2ray_nm::Mode::Smart,
+            subscription_id: None,
+            preferred_server: None,
+            k_factor: 1.0,
+            connection_uuid: None,
+            engine_path: None,
+            geoip_bypass,
+            geoip_country: geoip_country.map(str::to_string),
+            direct_apps: Vec::new(),
+            subscription_url: None,
+        }
+    }
+
+    #[test]
+    fn routing_needs_the_switch_and_a_country() {
+        assert!(routing_for(&profile(false, Some("ru"))).is_empty());
+        assert!(routing_for(&profile(true, None)).is_empty());
+
+        let routing = routing_for(&profile(true, Some("ru")));
+        assert_eq!(routing.direct_countries, vec!["ru".to_string()]);
+    }
 
     #[test]
     fn ip4_plan_uses_tun_subnet() {

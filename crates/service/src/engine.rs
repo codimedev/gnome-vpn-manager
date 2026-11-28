@@ -10,19 +10,27 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use nm_v2ray_core::{ParsedLink, TunOptions};
+use nm_v2ray_core::{ParsedLink, RoutingOptions, TunOptions};
 
 /// Per-connection runtime directory. Kept directly under /run (root-owned) so
 /// the engine, which runs without CAP_DAC_OVERRIDE, can traverse it.
 pub const RUNTIME_PREFIX: &str = "nm-v2ray-";
 pub const DEFAULT_ENGINE: &str = "/usr/bin/xray";
+/// Common system-wide location for Xray assets.
+pub const ASSET_DIR: &str = "/usr/share/xray";
 
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
     #[error("engine binary does not exist: {0}")]
     MissingEngine(String),
+    #[error(
+        "GeoIP routing needs geoip.dat in {0} (install the xray package or set XRAY_LOCATION_ASSET)"
+    )]
+    MissingGeoip(String),
     #[error("cannot prepare the runtime directory")]
     RuntimeDir,
+    #[error("cannot copy the GeoIP database into the runtime directory")]
+    Assets,
     #[error("cannot write the engine config")]
     Config,
     #[error("the engine rejected the generated config: {0}")]
@@ -46,9 +54,21 @@ impl Engine {
         engine_path: &str,
         link: &ParsedLink,
         tun: &TunOptions,
+        routing: &RoutingOptions,
+        asset_dir: Option<&Path>,
     ) -> Result<Self, EngineError> {
         if !Path::new(engine_path).is_file() {
             return Err(EngineError::MissingEngine(engine_path.to_string()));
+        }
+
+        // Xray resolves `geoip:xx` tags through geoip.dat. Prefer the directory
+        // prepared by the helper, then the package locations.
+        let asset_source = asset_dir
+            .map(Path::to_path_buf)
+            .filter(|dir| dir.join("geoip.dat").is_file())
+            .or_else(geoip_asset_dir);
+        if !routing.is_empty() && asset_source.is_none() {
+            return Err(EngineError::MissingGeoip(ASSET_DIR.to_string()));
         }
 
         let safe_id = sanitize(connection_id);
@@ -56,7 +76,20 @@ impl Engine {
         let dir = Path::new("/run").join(format!("{RUNTIME_PREFIX}{safe_id}"));
         prepare_dir(&dir)?;
 
-        let config = nm_v2ray_core::xray_config(link, tun).map_err(|_| EngineError::Config)?;
+        // The engine runs as root but without CAP_DAC_OVERRIDE, so it cannot
+        // read the helper's 0700 state directory. Stage the database next to the
+        // config instead of widening the sandbox or the helper's permissions.
+        let asset_dir = if routing.is_empty() {
+            None
+        } else {
+            match asset_source.as_deref() {
+                Some(source) => Some(stage_geoip(source, &dir)?),
+                None => None,
+            }
+        };
+
+        let config = nm_v2ray_core::xray_config_with_routing(link, tun, routing)
+            .map_err(|_| EngineError::Config)?;
         let config_path = dir.join("config.json");
         let data = serde_json::to_vec_pretty(&config).map_err(|_| EngineError::Config)?;
         fs::write(&config_path, data).map_err(|_| EngineError::Config)?;
@@ -64,9 +97,14 @@ impl Engine {
             .map_err(|_| EngineError::Config)?;
 
         // Fail fast with a clear message instead of a silent unit failure.
-        let test = Command::new(engine_path)
+        let mut test_command = Command::new(engine_path);
+        test_command
             .args(["run", "-test", "-config"])
-            .arg(&config_path)
+            .arg(&config_path);
+        if let Some(asset_dir) = &asset_dir {
+            test_command.env("XRAY_LOCATION_ASSET", asset_dir);
+        }
+        let test = test_command
             .output()
             .map_err(|error| EngineError::Spawn(error.to_string()))?;
         if !test.status.success() {
@@ -87,7 +125,8 @@ impl Engine {
         // Xray keeps root only because NetworkManager does not grant the plugin
         // CAP_CHOWN, so the config cannot be handed over to another user. The
         // transient unit drops everything except what a TUN device needs.
-        let status = Command::new("systemd-run")
+        let mut unit_command = Command::new("systemd-run");
+        unit_command
             .arg(format!("--unit={unit}"))
             .arg("--collect")
             .arg("--quiet")
@@ -97,7 +136,14 @@ impl Engine {
             .arg("--property=PrivateTmp=yes")
             .arg("--property=ProtectSystem=full")
             .arg("--property=ProtectHome=yes")
-            .arg("--property=RestrictAddressFamilies=AF_INET AF_INET6 AF_NETLINK AF_UNIX")
+            .arg("--property=RestrictAddressFamilies=AF_INET AF_INET6 AF_NETLINK AF_UNIX");
+        if let Some(asset_dir) = &asset_dir {
+            unit_command.arg(format!(
+                "--setenv=XRAY_LOCATION_ASSET={}",
+                asset_dir.display()
+            ));
+        }
+        let status = unit_command
             .arg(engine_path)
             .arg("run")
             .arg("-config")
@@ -230,4 +276,109 @@ fn prepare_dir(dir: &Path) -> Result<(), EngineError> {
     fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
         .map_err(|_| EngineError::RuntimeDir)?;
     Ok(())
+}
+
+/// The helper validates the download, but the fallback paths are outside our
+/// control, so check the shape again before handing the file to Xray.
+const GEOIP_MIN_BYTES: u64 = 1024 * 1024;
+const GEOIP_MAX_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Copies `geoip.dat` into the engine runtime directory.
+///
+/// The engine runs as root without `CAP_DAC_OVERRIDE`, so a helper-owned 0700
+/// directory is unreadable for it. Staging the file avoids widening either the
+/// engine's capability set or the helper's state directory permissions.
+fn stage_geoip(source_dir: &Path, runtime: &Path) -> Result<PathBuf, EngineError> {
+    let source = source_dir.join("geoip.dat");
+    let metadata = fs::metadata(&source).map_err(|_| EngineError::Assets)?;
+    if !metadata.is_file() || metadata.len() < GEOIP_MIN_BYTES || metadata.len() > GEOIP_MAX_BYTES {
+        return Err(EngineError::Assets);
+    }
+
+    // GeoIPList is a protobuf message whose first field is `0x0a`.
+    let mut magic = [0u8; 1];
+    fs::File::open(&source)
+        .and_then(|mut file| std::io::Read::read_exact(&mut file, &mut magic))
+        .map_err(|_| EngineError::Assets)?;
+    if magic[0] != 0x0a {
+        return Err(EngineError::Assets);
+    }
+
+    let target = runtime.join("geoip.dat");
+    fs::copy(&source, &target).map_err(|_| EngineError::Assets)?;
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o644))
+        .map_err(|_| EngineError::Assets)?;
+    Ok(runtime.to_path_buf())
+}
+
+/// Directory that contains `geoip.dat`. Honours `XRAY_LOCATION_ASSET` first so
+/// a self-built Xray can point elsewhere, then the Arch package locations.
+fn geoip_asset_dir() -> Option<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(dir) = std::env::var_os("XRAY_LOCATION_ASSET") {
+        candidates.push(PathBuf::from(dir));
+    }
+    candidates.push(PathBuf::from(ASSET_DIR));
+    candidates.push(PathBuf::from("/usr/local/share/xray"));
+    candidates
+        .into_iter()
+        .find(|dir| dir.join("geoip.dat").is_file())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_base(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("nmv2ray-engine-{name}-{}", std::process::id()))
+    }
+
+    fn write_assets(base: &Path, data: &[u8]) -> (PathBuf, PathBuf) {
+        let source = base.join("source");
+        let runtime = base.join("runtime");
+        fs::create_dir_all(&source).expect("source");
+        fs::create_dir_all(&runtime).expect("runtime");
+        fs::write(source.join("geoip.dat"), data).expect("geoip");
+        (source, runtime)
+    }
+
+    #[test]
+    fn stages_geoip_into_the_runtime_directory() {
+        let base = temp_base("stage");
+        let _ = fs::remove_dir_all(&base);
+        let (source, runtime) = write_assets(&base, &[0x0a; 1024 * 1024]);
+
+        let dir = stage_geoip(&source, &runtime).expect("stage");
+
+        assert_eq!(dir, runtime);
+        assert_eq!(
+            fs::metadata(runtime.join("geoip.dat"))
+                .expect("metadata")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o644
+        );
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn rejects_implausible_geoip_files() {
+        let base = temp_base("reject");
+        let _ = fs::remove_dir_all(&base);
+        let (source, runtime) = write_assets(&base, b"tiny");
+        assert!(matches!(
+            stage_geoip(&source, &runtime),
+            Err(EngineError::Assets)
+        ));
+
+        fs::write(source.join("geoip.dat"), vec![0u8; 1024 * 1024]).expect("geoip");
+        assert!(matches!(
+            stage_geoip(&source, &runtime),
+            Err(EngineError::Assets)
+        ));
+
+        let _ = fs::remove_dir_all(&base);
+    }
 }

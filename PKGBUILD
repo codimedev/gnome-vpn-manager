@@ -11,8 +11,8 @@ pkgrel=1
 pkgdesc="NetworkManager VPN plugin for V2Ray/Xray with subscriptions and Smart Connect"
 arch=('x86_64' 'aarch64')
 url="https://github.com/example/gnome-vpn-manager"
-license=('GPL-3.0-or-later')
-depends=('networkmanager' 'libnm' 'gtk4' 'libadwaita' 'xray')
+license=('MIT')
+depends=('networkmanager' 'libnm' 'gtk4' 'libadwaita' 'xray' 'nftables')
 makedepends=('cargo' 'rust')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/v$pkgver.tar.gz")
 sha256sums=('SKIP')
@@ -26,7 +26,8 @@ build() {
     unset RUSTUP_TOOLCHAIN CARGO_HOME RUSTUP_HOME
 
     cargo build --release --locked \
-        -p nm-v2ray-service -p nm-v2ray-helper -p nm-v2ray-editor -p nm-v2ray-auth-dialog
+        -p nm-v2ray-service -p nm-v2ray-helper -p nm-v2ray-editor -p nm-v2ray-auth-dialog \
+        -p nm-v2ray-approute
 }
 
 package() {

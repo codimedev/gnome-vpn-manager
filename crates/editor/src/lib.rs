@@ -15,11 +15,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use adw::prelude::*;
+use gtk::gio;
 use gtk::glib;
 use serde::Deserialize;
 
 use nm_v2ray_core::{stable_id, Server};
 use nm_v2ray_nm as nm;
+
+mod countries;
 
 #[repr(C)]
 pub struct NMConnection {
@@ -111,7 +114,89 @@ impl PickerCtx {
 
 struct EditorState {
     smart: adw::SwitchRow,
+    geoip_bypass: adw::SwitchRow,
+    geoip_countries: Rc<RefCell<Vec<String>>>,
+    direct_apps: Rc<RefCell<Vec<String>>>,
     picker: Rc<PickerCtx>,
+}
+
+/// One installed desktop application, reduced to what the picker needs.
+struct AppEntry {
+    executable: String,
+    name: String,
+    icon: Option<gio::Icon>,
+}
+
+/// GUI applications are the only ones worth listing; wrappers would collapse
+/// every Flatpak/Snap entry into a single meaningless row.
+const IGNORED_EXECUTABLES: &[&str] = &["flatpak", "snap", "bwrap", "env", "sh", "bash"];
+
+fn installed_apps() -> Vec<AppEntry> {
+    let mut apps: Vec<AppEntry> = gio::AppInfo::all()
+        .into_iter()
+        .filter(|app| app.should_show())
+        .filter_map(|app| {
+            let executable = app.executable()?;
+            let executable = executable.file_name()?.to_string_lossy().to_string();
+            if executable.is_empty() || IGNORED_EXECUTABLES.contains(&executable.as_str()) {
+                return None;
+            }
+            Some(AppEntry {
+                executable,
+                name: app.display_name().to_string(),
+                icon: app.icon(),
+            })
+        })
+        .collect();
+
+    apps.sort_by_key(|app| app.name.to_lowercase());
+
+    let mut seen = std::collections::HashSet::new();
+    apps.retain(|app| seen.insert(app.executable.clone()));
+    apps
+}
+
+fn apps_label(selected: &[String], apps: &[AppEntry]) -> String {
+    match selected.len() {
+        0 => "Not selected".to_string(),
+        1..=3 => selected
+            .iter()
+            .map(|executable| {
+                apps.iter()
+                    .find(|app| &app.executable == executable)
+                    .map(|app| app.name.clone())
+                    .unwrap_or_else(|| executable.clone())
+            })
+            .collect::<Vec<_>>()
+            .join(", "),
+        count => format!("{count} applications"),
+    }
+}
+
+/// `geoip-country` stores a comma-separated list; keep it normalised and
+/// deduplicated so the picker and the profile agree on the selection.
+fn parse_country_codes(value: &str) -> Vec<String> {
+    let mut codes: Vec<String> = Vec::new();
+    for item in value.split(',') {
+        let code = item.trim().to_ascii_lowercase();
+        if !code.is_empty() && !codes.contains(&code) {
+            codes.push(code);
+        }
+    }
+    codes
+}
+
+/// `direct-apps` stores executable names; order is preserved and duplicates
+/// are dropped.
+fn parse_apps(value: &str) -> Vec<String> {
+    let mut apps: Vec<String> = Vec::new();
+    for item in value.split(',') {
+        let app = item.trim();
+        if !app.is_empty() && !apps.iter().any(|existing| existing == app) {
+            apps.push(app.to_string());
+        }
+    }
+    apps
 }
 
 impl EditorState {
@@ -121,6 +206,15 @@ impl EditorState {
             get_vpn_data(connection, nm::keys::PREFERRED_SERVER).unwrap_or_default();
         let url_value = get_vpn_data(connection, nm::keys::SUBSCRIPTION_URL).unwrap_or_default();
         let subscription_id = get_vpn_data(connection, nm::keys::SUBSCRIPTION_ID);
+        let geoip_bypass =
+            nm::parse_bool(get_vpn_data(connection, nm::keys::GEOIP_BYPASS).as_deref());
+        let geoip_countries = Rc::new(RefCell::new(parse_country_codes(
+            &get_vpn_data(connection, nm::keys::GEOIP_COUNTRY).unwrap_or_default(),
+        )));
+        let direct_apps = Rc::new(RefCell::new(parse_apps(
+            &get_vpn_data(connection, nm::keys::DIRECT_APPS).unwrap_or_default(),
+        )));
+        let apps = Rc::new(installed_apps());
 
         let root = gtk::Box::new(gtk::Orientation::Vertical, 18);
         root.set_margin_top(18);
@@ -171,8 +265,54 @@ impl EditorState {
 
         subscription_group.add(&url);
 
-        root.append(&connection_group);
+        let routing_group = adw::PreferencesGroup::builder().title("Routing").build();
+
+        let geoip_bypass_row = adw::SwitchRow::builder()
+            .name("nmv2ray-geoip-bypass")
+            .title("Bypass VPN for selected countries")
+            .subtitle("Send traffic to the chosen countries outside the tunnel")
+            .active(geoip_bypass)
+            .build();
+
+        let geoip_country_row = adw::ActionRow::builder()
+            .name("nmv2ray-geoip-country")
+            .title("Countries")
+            .subtitle(countries::label_many(&geoip_countries.borrow()))
+            .activatable(true)
+            .build();
+        geoip_country_row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+        geoip_country_row.set_sensitive(geoip_bypass);
+
+        routing_group.add(&geoip_bypass_row);
+        routing_group.add(&geoip_country_row);
+
+        let apps_row = adw::ActionRow::builder()
+            .name("nmv2ray-direct-apps")
+            .title("Applications")
+            .subtitle(apps_label(&direct_apps.borrow(), &apps))
+            .activatable(true)
+            .build();
+        apps_row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+        routing_group.add(&apps_row);
+
+        {
+            // Keep the picker meaningful: default to a common country when the
+            // switch is turned on and nothing has been chosen yet.
+            let country = geoip_country_row.clone();
+            let country_codes = Rc::clone(&geoip_countries);
+            geoip_bypass_row.connect_active_notify(move |row| {
+                let active = row.is_active();
+                country.set_sensitive(active);
+                if active && country_codes.borrow().is_empty() {
+                    *country_codes.borrow_mut() = vec!["ru".to_string()];
+                    country.set_subtitle(&countries::label_many(&country_codes.borrow()));
+                }
+            });
+        }
+
         root.append(&subscription_group);
+        root.append(&connection_group);
+        root.append(&routing_group);
 
         let picker = Rc::new(PickerCtx {
             root: root.clone().upcast(),
@@ -189,9 +329,34 @@ impl EditorState {
             preferred.connect_activated(move |_| open_picker(&picker));
         }
 
+        {
+            let picker = Rc::clone(&picker);
+            let country = geoip_country_row.clone();
+            let country_codes = Rc::clone(&geoip_countries);
+            geoip_country_row.connect_activated(move |_| {
+                open_country_picker(&picker, &country, &country_codes);
+            });
+        }
+
+        {
+            let picker = Rc::clone(&picker);
+            let summary = apps_row.clone();
+            let selected = Rc::clone(&direct_apps);
+            let apps = Rc::clone(&apps);
+            apps_row.connect_activated(move |_| {
+                open_app_picker(&picker, &summary, &selected, &apps);
+            });
+        }
+
         resolve_preferred_name(&picker);
 
-        Self { smart, picker }
+        Self {
+            smart,
+            geoip_bypass: geoip_bypass_row,
+            geoip_countries,
+            direct_apps,
+            picker,
+        }
     }
 
     unsafe fn apply(&self, connection: *mut NMConnection) -> bool {
@@ -214,6 +379,22 @@ impl EditorState {
         if !url.is_empty() {
             set_vpn_data(connection, nm::keys::SUBSCRIPTION_URL, &url);
         }
+
+        set_vpn_data(
+            connection,
+            nm::keys::GEOIP_BYPASS,
+            if self.geoip_bypass.is_active() {
+                "true"
+            } else {
+                "false"
+            },
+        );
+
+        let country = self.geoip_countries.borrow().join(",");
+        set_vpn_data(connection, nm::keys::GEOIP_COUNTRY, &country);
+
+        let apps = self.direct_apps.borrow().join(",");
+        set_vpn_data(connection, nm::keys::DIRECT_APPS, &apps);
 
         true
     }
@@ -337,6 +518,267 @@ fn server_subtitle(server: &Server, latency: Option<u32>, measuring: bool) -> St
         server.host,
         server.port
     )
+}
+
+#[derive(Clone)]
+struct CountryEntry {
+    code: String,
+    row: adw::ActionRow,
+    check: gtk::Image,
+}
+
+/// Opens the country dialog: a searchable, multi-select list of ISO 3166-1
+/// countries. Rows toggle in place; the summary row updates immediately.
+fn open_country_picker(
+    picker: &Rc<PickerCtx>,
+    summary: &adw::ActionRow,
+    selected: &Rc<RefCell<Vec<String>>>,
+) {
+    let dialog = adw::Dialog::new();
+    dialog.set_title("Choose countries");
+    dialog.set_content_width(420);
+    dialog.set_content_height(520);
+
+    let header = adw::HeaderBar::new();
+    let done = gtk::Button::with_label("Done");
+    header.pack_end(&done);
+
+    let toolbar = adw::ToolbarView::new();
+    toolbar.add_top_bar(&header);
+
+    let search = gtk::SearchEntry::new();
+    search.set_placeholder_text(Some("Search countries"));
+    search.set_margin_top(6);
+    search.set_margin_bottom(6);
+    search.set_margin_start(12);
+    search.set_margin_end(12);
+
+    let list = gtk::ListBox::new();
+    list.set_selection_mode(gtk::SelectionMode::None);
+    list.add_css_class("boxed-list");
+    list.set_margin_start(12);
+    list.set_margin_end(12);
+    list.set_margin_bottom(12);
+
+    let scrolled = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vexpand(true)
+        .child(&list)
+        .build();
+
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    content.append(&search);
+    content.append(&scrolled);
+    toolbar.set_content(Some(&content));
+    dialog.set_child(Some(&toolbar));
+
+    let entries: Rc<RefCell<Vec<CountryEntry>>> = Rc::new(RefCell::new(Vec::new()));
+    let current = selected.borrow().clone();
+
+    for (code, name) in countries::COUNTRIES {
+        let item = adw::ActionRow::builder()
+            .title(*name)
+            .subtitle(code.to_ascii_uppercase())
+            .activatable(true)
+            .build();
+        let check = gtk::Image::from_icon_name("object-select-symbolic");
+        check.set_visible(current.iter().any(|selected| selected.as_str() == *code));
+        item.add_suffix(&check);
+        list.append(&item);
+        entries.borrow_mut().push(CountryEntry {
+            code: (*code).to_string(),
+            row: item,
+            check,
+        });
+    }
+
+    {
+        let entries = Rc::clone(&entries);
+        let summary = summary.clone();
+        let selected = Rc::clone(selected);
+        let editor = picker.editor_ptr;
+        list.connect_row_activated(move |_, item| {
+            let index = item.index() as usize;
+            let Some(entry) = entries.borrow().get(index).cloned() else {
+                return;
+            };
+
+            let mut codes = selected.borrow_mut();
+            let enabled = match codes.iter().position(|code| *code == entry.code) {
+                Some(position) => {
+                    codes.remove(position);
+                    false
+                }
+                None => {
+                    codes.push(entry.code.clone());
+                    true
+                }
+            };
+            entry.check.set_visible(enabled);
+            summary.set_subtitle(&countries::label_many(&codes));
+            drop(codes);
+            notify_changed(editor);
+        });
+    }
+
+    {
+        let entries = Rc::clone(&entries);
+        search.connect_search_changed(move |entry| {
+            let query = entry.text().to_lowercase();
+            for item in entries.borrow().iter() {
+                item.row.set_visible(
+                    query.is_empty()
+                        || item.row.title().to_lowercase().contains(&query)
+                        || item.code.contains(&query),
+                );
+            }
+        });
+    }
+
+    {
+        let dialog = dialog.clone();
+        done.connect_clicked(move |_| {
+            dialog.close();
+        });
+    }
+
+    dialog.present(Some(&picker.root));
+}
+
+#[derive(Clone)]
+struct AppRowEntry {
+    executable: String,
+    row: adw::ActionRow,
+    check: gtk::Image,
+}
+
+/// Opens the multi-select application dialog. Rows toggle in place and the
+/// summary row follows immediately.
+fn open_app_picker(
+    picker: &Rc<PickerCtx>,
+    summary: &adw::ActionRow,
+    selected: &Rc<RefCell<Vec<String>>>,
+    apps: &Rc<Vec<AppEntry>>,
+) {
+    let dialog = adw::Dialog::new();
+    dialog.set_title("Choose applications");
+    dialog.set_content_width(460);
+    dialog.set_content_height(560);
+
+    let header = adw::HeaderBar::new();
+    let done = gtk::Button::with_label("Done");
+    header.pack_end(&done);
+
+    let toolbar = adw::ToolbarView::new();
+    toolbar.add_top_bar(&header);
+
+    let search = gtk::SearchEntry::new();
+    search.set_placeholder_text(Some("Search applications"));
+    search.set_margin_top(6);
+    search.set_margin_bottom(6);
+    search.set_margin_start(12);
+    search.set_margin_end(12);
+
+    let list = gtk::ListBox::new();
+    list.set_selection_mode(gtk::SelectionMode::None);
+    list.add_css_class("boxed-list");
+    list.set_margin_start(12);
+    list.set_margin_end(12);
+    list.set_margin_bottom(12);
+
+    let scrolled = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vexpand(true)
+        .child(&list)
+        .build();
+
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    content.append(&search);
+    content.append(&scrolled);
+    toolbar.set_content(Some(&content));
+    dialog.set_child(Some(&toolbar));
+
+    let entries: Rc<RefCell<Vec<AppRowEntry>>> = Rc::new(RefCell::new(Vec::new()));
+    let current = selected.borrow().clone();
+
+    for app in apps.iter() {
+        let item = adw::ActionRow::builder()
+            .title(&app.name)
+            .subtitle(&app.executable)
+            .activatable(true)
+            .build();
+        if let Some(icon) = &app.icon {
+            let image = gtk::Image::from_gicon(icon);
+            image.set_pixel_size(24);
+            item.add_prefix(&image);
+        }
+        let check = gtk::Image::from_icon_name("object-select-symbolic");
+        check.set_visible(
+            current
+                .iter()
+                .any(|executable| executable == &app.executable),
+        );
+        item.add_suffix(&check);
+        list.append(&item);
+        entries.borrow_mut().push(AppRowEntry {
+            executable: app.executable.clone(),
+            row: item,
+            check,
+        });
+    }
+
+    {
+        let entries = Rc::clone(&entries);
+        let summary = summary.clone();
+        let selected = Rc::clone(selected);
+        let apps = Rc::clone(apps);
+        let editor = picker.editor_ptr;
+        list.connect_row_activated(move |_, item| {
+            let index = item.index() as usize;
+            let Some(entry) = entries.borrow().get(index).cloned() else {
+                return;
+            };
+
+            let mut executables = selected.borrow_mut();
+            let enabled = match executables.iter().position(|app| *app == entry.executable) {
+                Some(position) => {
+                    executables.remove(position);
+                    false
+                }
+                None => {
+                    executables.push(entry.executable.clone());
+                    true
+                }
+            };
+            entry.check.set_visible(enabled);
+            summary.set_subtitle(&apps_label(&executables, &apps));
+            drop(executables);
+            notify_changed(editor);
+        });
+    }
+
+    {
+        let entries = Rc::clone(&entries);
+        search.connect_search_changed(move |entry| {
+            let query = entry.text().to_lowercase();
+            for item in entries.borrow().iter() {
+                item.row.set_visible(
+                    query.is_empty()
+                        || item.row.title().to_lowercase().contains(&query)
+                        || item.executable.to_lowercase().contains(&query),
+                );
+            }
+        });
+    }
+
+    {
+        let dialog = dialog.clone();
+        done.connect_clicked(move |_| {
+            dialog.close();
+        });
+    }
+
+    dialog.present(Some(&picker.root));
 }
 
 /// Opens the server list dialog: cached rows first, then a fresh load and a
@@ -679,5 +1121,57 @@ pub unsafe extern "C" fn nmv2ray_rust_editor_update(
 pub unsafe extern "C" fn nmv2ray_rust_editor_free(handle: *mut c_void) {
     if !handle.is_null() {
         drop(Box::from_raw(handle.cast::<EditorState>()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::apps_label;
+    use super::parse_apps;
+    use super::parse_country_codes;
+    use super::AppEntry;
+
+    #[test]
+    fn country_codes_are_normalized_and_deduplicated() {
+        assert_eq!(
+            parse_country_codes(" RU, kz ,ru,,de"),
+            vec!["ru".to_string(), "kz".to_string(), "de".to_string()]
+        );
+        assert!(parse_country_codes("").is_empty());
+        assert!(parse_country_codes(" , ").is_empty());
+    }
+
+    #[test]
+    fn app_names_are_trimmed_and_deduplicated() {
+        assert_eq!(
+            parse_apps(" firefox, telegram-desktop,firefox, "),
+            vec!["firefox".to_string(), "telegram-desktop".to_string()]
+        );
+        assert!(parse_apps("").is_empty());
+    }
+
+    #[test]
+    fn app_summary_prefers_display_names() {
+        let apps = vec![AppEntry {
+            executable: "firefox".to_string(),
+            name: "Firefox".to_string(),
+            icon: None,
+        }];
+
+        assert_eq!(apps_label(&[], &apps), "Not selected");
+        assert_eq!(apps_label(&["firefox".to_string()], &apps), "Firefox");
+        assert_eq!(apps_label(&["missing".to_string()], &apps), "missing");
+        assert_eq!(
+            apps_label(
+                &[
+                    "a".to_string(),
+                    "b".to_string(),
+                    "c".to_string(),
+                    "d".to_string()
+                ],
+                &apps
+            ),
+            "4 applications"
+        );
     }
 }

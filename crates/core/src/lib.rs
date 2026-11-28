@@ -13,4 +13,7 @@ pub use median::median;
 pub use selection::{select, Probe, Reason, SelectError, Selection, DEFAULT_K};
 pub use server::{stable_id, Protocol, Server};
 pub use subscription::{decode_payload, parse_link, parse_servers, ParsedLink};
-pub use xray::{config as xray_config, outbound as xray_outbound, ConfigError, TunOptions};
+pub use xray::{
+    config as xray_config, config_with_routing as xray_config_with_routing,
+    outbound as xray_outbound, ConfigError, RoutingOptions, TunOptions,
+};

@@ -26,6 +26,8 @@ configuration back to NetworkManager. An installed `xray` binary is required
 | Helper: HTTP subscription, parsing, cache, probing, D-Bus | ✅ verified against a local HTTP server |
 | Smart Connect selection from live measurements | ✅ logged as `smart connect selected a server` |
 | Xray config generation (vless/vmess/trojan/ss) | ✅ unit tested |
+| Split tunnelling: LAN direct + GeoIP country bypass | ✅ unit tested, geoip.dat from the helper |
+| Per-application direct routing (cgroup v2 + nftables) | ✅ unit tested, needs `nftables` |
 | Xray launch: transient unit, CAP_NET_ADMIN, TUN | ✅ implemented, needs `xray` |
 | Ip4Config in NetworkManager, DNS from the profile | ✅ `Config`/`Ip4Config` signals |
 
@@ -41,6 +43,7 @@ crates/
 ├── probe/       # TCP latency measurements
 ├── service/     # nm-v2ray-service: NetworkManager D-Bus plugin + engine.rs
 ├── helper/      # nm-v2ray-helper: subscriptions, cache, probing (systemd)
+├── approute/    # nm-v2ray-approute: per-application cgroup/nftables worker
 ├── editor/      # GTK4 editor: shim/shim.c (ABI) + src/lib.rs (UI)
 ├── auth-dialog/ # nm-v2ray-auth-dialog: fast reply to the secret agent
 └── ctl/         # nm-v2rayctl: debugging CLI
@@ -56,6 +59,7 @@ Installed paths:
 /usr/libexec/nm-v2ray-service
 /usr/libexec/nm-v2ray-helper
 /usr/libexec/nm-v2ray-auth-dialog
+/usr/libexec/nm-v2ray-approute
 /usr/lib/systemd/system/nm-v2ray-helper.service
 /usr/lib/sysusers.d/nm-v2ray.conf
 /usr/share/dbus-1/system.d/org.freedesktop.NetworkManager.v2ray.conf
@@ -93,6 +97,7 @@ cargo run -p nm-v2ray-ctl -- select fast=25 slow=80
 cargo run -p nm-v2ray-ctl -- probe 1.1.1.1:443 example.com:443
 cargo run -p nm-v2ray-ctl -- config "vless://...#Node"
 cargo run -p nm-v2ray-ctl -- config --test "vless://...#Node"   # + xray -test
+cargo run -p nm-v2ray-ctl -- config --test --geoip ru "vless://...#Node"
 ```
 
 ## Editor internals
@@ -176,10 +181,19 @@ GetServers(sub_id)          -> JSON | "null"
 Refresh(sub_id, url)        -> {"ok", "count", "fetched_at", "error"}
 Probe(sub_id)               -> [{"id", "latency_ms"}]
 GetStatus()                 -> {"state_dir", "subscriptions"}
+EnsureGeoip()               -> {"ok", "dir", "updated_at", "error"}
 ```
 
 The subscription URL is **never** stored or logged: the cache only contains the
 parsed servers and the fetch timestamp.
+
+`EnsureGeoip` keeps `geoip.dat` for Xray's `geoip:` routing rules. The Arch
+`xray-bin` package ships the binary only, so the helper downloads the database
+from Loyalsoldier's `v2ray-rules-dat` release (override with
+`NM_V2RAY_GEOIP_URL`) into `/var/lib/nm-v2ray/geo` at most once a week. The
+download is written atomically, validated for size and protobuf magic, and a
+stale copy is used when the network is down. The plugin passes the returned
+directory to Xray as `XRAY_LOCATION_ASSET`.
 
 Latency measurements are cached separately (`probe-<id>.json`), because with the
 tunnel up the default route goes through `nmv2ray0` and every TCP connect is
@@ -202,7 +216,61 @@ The selected server is turned into an Xray config (`core::xray`):
 - transport: tcp/ws/grpc/http, security: tls/reality, sni, path, host, fp, pbk,
   sid, flow;
 - inbound: `tun` with `gateway`, `autoSystemRoutingTable: ["0.0.0.0/0"]`,
-  `autoOutboundsInterface: auto` and DNS servers.
+  `autoOutboundsInterface: auto` and DNS servers;
+- routing: loopback/private/link-local CIDRs always use the `direct` outbound;
+  the editor's "Bypass VPN for selected countries" switch adds a `geoip:<code>`
+  rule for every selected country (stored in `vpn.data` as `geoip-bypass` and a
+  comma-separated `geoip-country`).
+
+GeoIP rules are resolved through `geoip.dat`. The helper prepares it (see above);
+the service copies it into `/run/nm-v2ray-<uuid>` and passes that directory as
+`XRAY_LOCATION_ASSET`. The copy matters: the engine runs as root with a reduced
+capability set (no `CAP_DAC_OVERRIDE`), so it cannot read the helper's 0700 state
+directory. When the database cannot be provided, the connection still comes up
+with LAN bypass only and the journal warns that the country bypass is disabled. A
+system-wide copy in `/usr/share/xray` or `/usr/local/share/xray` is used as a
+fallback.
+
+## Per-application routing
+
+Xray's TUN inbound only sees IP packets and cannot route by process, so selected
+applications are handled by the kernel. NetworkManager starts the plugin with
+`ProtectControlGroups=yes`, which makes `/sys/fs/cgroup` read-only inside the
+plugin, so the work runs in a transient unit (`nm-v2ray-apps-<uuid>`,
+`nm-v2ray-approute`, spawned with `systemd-run`):
+
+1. the unit is started with `Delegate=yes` and `KillMode=process`, and creates
+   `/sys/fs/cgroup/system.slice/nm-v2ray-apps-<uuid>.service/direct`. The root
+   cgroup is read-only and owned by systemd, so a top-level ad-hoc cgroup is not
+   an option;
+2. an nftables chain (`table ip nmv2ray_apps`, `type route hook output priority
+   mangle`) matches that cgroup path and sets mark `0x6e6d`;
+3. `ip rule add fwmark 0x6e6d/0xffff lookup 63100 pref 100` plus a default route
+   in table 63100 through the physical uplink send marked packets around the
+   tunnel;
+4. a `postrouting` nat chain masquerades marked packets to the uplink address.
+   This is required: `connect()` picks the source address before nftables marks
+   the packet, so without NAT the packets leave through Wi-Fi with the tun
+   address (`198.18.0.1`) and nothing answers them;
+5. a thread scans `/proc` once a second and moves matching processes (and their
+   children) into the cgroup. `cmdline`/`comm` are used because `exe` needs
+   ptrace access to other users;
+6. SIGTERM makes the worker delete the table, rule, route and cgroup before it
+   exits; leftovers from a crash are cleaned on the next activation.
+
+The list is picked in the editor from installed `.desktop` applications (GIO)
+and stored in `vpn.data["direct-apps"]` as comma-separated executable names.
+Flatpak/Snap entries are filtered out: their launcher hides the real executable.
+
+Caveats:
+
+- a socket keeps the cgroup it was created in, so connections that were already
+  open stay in the tunnel until they are re-established (restarting the
+  application is the reliable fix);
+- nftables resolves cgroup paths to IDs when the ruleset is loaded, so the
+  cgroup is created first and the table is deleted before the cgroup is removed;
+- `nft` is required; when it is missing or the setup fails, the VPN still comes
+  up and the journal explains that per-application routing is disabled.
 
 Launch (`service::engine`):
 
@@ -255,10 +323,15 @@ retries with other servers, `nm-connection-editor` support and AUR packaging.
   protocol.
 - **Apply is enabled only by the `changed` signal.** `gnome-control-center`
   enables Apply when `NMVpnEditor` emits `changed`. The shim connects to the URL
-  field (`changed`), the Smart Connect switch (`notify::active`), and Rust calls
-  `nmv2ray_shim_emit_changed()` after a server is picked in the dialog. Opening
-  the dialog alone does not mark the profile as modified.
+  field (`changed`) and the Smart Connect and GeoIP switches
+  (`notify::active`); Rust calls `nmv2ray_shim_emit_changed()` after a server or
+  a country is picked in its dialog. Opening a dialog alone does not mark the
+  profile as modified.
 - **The editor is reloaded only together with gnome-control-center.** gcc keeps
   the `.so` mapped (`g_module_open`) and does not reload it when the dialog
   closes. After `install.sh` fully quit Settings (all windows) and reopen it,
   otherwise the old editor keeps running.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

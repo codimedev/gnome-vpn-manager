@@ -661,6 +661,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "nm-v2ray-approute"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "thiserror",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "nm-v2ray-auth-dialog"
 version = "0.1.0"
 

@@ -11,6 +11,7 @@ use zbus::zvariant::{OwnedVariant, Variant};
 use nm_v2ray_nm as nm;
 
 use crate::activation;
+use crate::direct::DirectApps;
 use crate::engine::Engine;
 use crate::profile::{Settings, VpnProfile};
 
@@ -28,6 +29,7 @@ pub struct Ctx {
     connection: zbus::Connection,
     state: AtomicU32,
     engine: Mutex<Option<Engine>>,
+    direct: Mutex<Option<DirectApps>>,
 }
 
 impl Ctx {
@@ -36,6 +38,7 @@ impl Ctx {
             connection,
             state: AtomicU32::new(STATE_INIT),
             engine: Mutex::new(None),
+            direct: Mutex::new(None),
         }
     }
 
@@ -55,6 +58,17 @@ impl Ctx {
         if let Some(engine) = self.engine.lock().unwrap().take() {
             engine.stop();
         }
+    }
+
+    /// Keeps the per-application routing alive for the lifetime of the session.
+    pub fn set_direct(&self, direct: DirectApps) {
+        *self.direct.lock().unwrap() = Some(direct);
+    }
+
+    /// Removes the nftables table, the policy rule and the direct cgroup.
+    pub fn stop_direct(&self) {
+        let direct = self.direct.lock().unwrap().take();
+        drop(direct);
     }
 
     async fn emit_dict(&self, member: &str, dict: HashMap<&str, Variant<'_>>) {
@@ -150,6 +164,7 @@ impl VpnPlugin {
     }
 
     async fn start(&self, settings: Settings) {
+        self.ctx.stop_direct();
         self.ctx.stop_engine();
         let state = self.ctx.state();
         if state == STATE_STARTING || state == STATE_STARTED {
@@ -242,6 +257,7 @@ impl VpnPlugin {
     #[zbus(name = "Disconnect")]
     async fn disconnect(&self) {
         self.abort_activation();
+        self.ctx.stop_direct();
         self.ctx.stop_engine();
         let state = self.ctx.state();
         if state != STATE_STOPPED && state != STATE_INIT {

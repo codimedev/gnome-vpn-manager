@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-3.0-or-later
+/* SPDX-License-Identifier: MIT
  *
  * C ABI shim for the GNOME Settings (gnome-control-center) VPN editor plugin.
  *
@@ -172,6 +172,12 @@ nm_v2ray_editor_connect_changes(NmV2rayEditor *self)
     }
 
     widget = nmv2ray_find_widget(self->widget, "nmv2ray-smart-connect");
+    if (widget) {
+        g_signal_connect(widget, "notify::active",
+                         G_CALLBACK(nm_v2ray_editor_property_changed), self);
+    }
+
+    widget = nmv2ray_find_widget(self->widget, "nmv2ray-geoip-bypass");
     if (widget) {
         g_signal_connect(widget, "notify::active",
                          G_CALLBACK(nm_v2ray_editor_property_changed), self);

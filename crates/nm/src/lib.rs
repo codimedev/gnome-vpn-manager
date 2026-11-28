@@ -32,6 +32,14 @@ pub mod keys {
     pub const K_FACTOR: &str = "k-factor";
     pub const SUBSCRIPTION_URL: &str = "subscription-url";
     pub const ENGINE_PATH: &str = "engine-path";
+    /// `"true"` when traffic to [`GEOIP_COUNTRY`] must bypass the tunnel.
+    pub const GEOIP_BYPASS: &str = "geoip-bypass";
+    /// Comma-separated GeoIP country codes for Xray (`geoip:<code>`), e.g.
+    /// `ru,kz`.
+    pub const GEOIP_COUNTRY: &str = "geoip-country";
+    /// Comma-separated executable names whose traffic bypasses the tunnel,
+    /// e.g. `firefox,telegram-desktop`.
+    pub const DIRECT_APPS: &str = "direct-apps";
 }
 
 /// Keys stored in `vpn.secrets` (never in `vpn.data`, never logged).
@@ -60,4 +68,13 @@ impl Mode {
             _ => Self::Smart,
         }
     }
+}
+
+/// Parses a boolean stored in `vpn.data`. NetworkManager only stores strings,
+/// so both editors and the service must agree on the accepted spellings.
+pub fn parse_bool(value: Option<&str>) -> bool {
+    matches!(
+        value.map(|value| value.trim().to_ascii_lowercase()),
+        Some(value) if value == "true" || value == "1" || value == "yes"
+    )
 }

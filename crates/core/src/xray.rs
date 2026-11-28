@@ -9,6 +9,60 @@ use serde_json::{json, Value};
 use crate::server::Protocol;
 use crate::subscription::ParsedLink;
 
+/// Addresses that never belong in the tunnel: loopback, private and link-local
+/// ranges. Written as CIDRs so the LAN rule does not depend on `geoip.dat`.
+const PRIVATE_RANGES: &[&str] = &[
+    "127.0.0.0/8",
+    "10.0.0.0/8",
+    "172.16.0.0/12",
+    "192.168.0.0/16",
+    "169.254.0.0/16",
+    "::1/128",
+    "fc00::/7",
+    "fe80::/10",
+];
+
+/// Split tunnelling: traffic that must leave through the `direct` outbound.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RoutingOptions {
+    /// GeoIP country codes (lowercase, e.g. `ru`) routed outside the proxy.
+    /// Empty means everything goes through the tunnel.
+    pub direct_countries: Vec<String>,
+}
+
+impl RoutingOptions {
+    /// Parses a comma-separated list of country codes. Entries that are not
+    /// 2–8 ASCII alphanumeric characters are dropped, duplicates are removed.
+    pub fn parse(value: &str) -> Self {
+        let mut direct_countries: Vec<String> = Vec::new();
+        for item in value.split(',') {
+            let Some(code) = normalize_country(item) else {
+                continue;
+            };
+            if !direct_countries.contains(&code) {
+                direct_countries.push(code);
+            }
+        }
+        Self { direct_countries }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.direct_countries.is_empty()
+    }
+}
+
+/// Normalises one GeoIP country code: trims, lowercases and accepts an
+/// optional `geoip:` prefix for convenience.
+fn normalize_country(value: &str) -> Option<String> {
+    let value = value.trim().to_ascii_lowercase();
+    let value = value.strip_prefix("geoip:").unwrap_or(&value);
+    if (2..=8).contains(&value.len()) && value.chars().all(|c| c.is_ascii_alphanumeric()) {
+        Some(value.to_string())
+    } else {
+        None
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TunOptions {
     /// Interface name created by Xray.
@@ -40,8 +94,25 @@ pub enum ConfigError {
     ShadowSocksUserInfo,
 }
 
-/// Builds the full Xray configuration.
+/// Builds the full Xray configuration without split tunnelling.
 pub fn config(link: &ParsedLink, tun: &TunOptions) -> Result<Value, ConfigError> {
+    config_with_routing(link, tun, &RoutingOptions::default())
+}
+
+/// Builds the full Xray configuration with split-tunnel routing.
+///
+/// Loopback, private and link-local destinations always use the `direct`
+/// outbound; the configured GeoIP countries are added on top of that.
+///
+/// The TUN inbound deliberately has no `sniffing` block: `destOverride` replaces
+/// the destination IP with the sniffed domain, and with `domainStrategy: "AsIs"`
+/// an `ip` rule then never matches — every connection would silently go through
+/// the proxy, defeating the whole split tunnel. Routing here is IP-only.
+pub fn config_with_routing(
+    link: &ParsedLink,
+    tun: &TunOptions,
+    routing: &RoutingOptions,
+) -> Result<Value, ConfigError> {
     Ok(json!({
         "log": {
             "loglevel": "warning",
@@ -57,10 +128,6 @@ pub fn config(link: &ParsedLink, tun: &TunOptions) -> Result<Value, ConfigError>
                 "dns": tun.dns,
                 "autoSystemRoutingTable": tun.routes,
                 "autoOutboundsInterface": "auto"
-            },
-            "sniffing": {
-                "enabled": true,
-                "destOverride": ["http", "tls", "quic"]
             }
         }],
         "outbounds": [
@@ -69,8 +136,32 @@ pub fn config(link: &ParsedLink, tun: &TunOptions) -> Result<Value, ConfigError>
                 "protocol": "freedom",
                 "tag": "direct"
             }
-        ]
+        ],
+        "routing": {
+            "domainStrategy": "AsIs",
+            "rules": routing_rules(routing)
+        }
     }))
+}
+
+/// Builds the routing rules. The LAN rule always comes first so local services
+/// keep working; one rule per GeoIP country follows.
+fn routing_rules(routing: &RoutingOptions) -> Vec<Value> {
+    let mut rules = vec![json!({
+        "type": "field",
+        "ip": PRIVATE_RANGES,
+        "outboundTag": "direct"
+    })];
+
+    for country in &routing.direct_countries {
+        rules.push(json!({
+            "type": "field",
+            "ip": [format!("geoip:{country}")],
+            "outboundTag": "direct"
+        }));
+    }
+
+    rules
 }
 
 /// Builds the proxy outbound for a parsed link.
@@ -417,5 +508,62 @@ mod tests {
         let link = parse_link("vless://u@example.com:443#N").expect("link");
         let config = config(&link, &tun()).expect("config");
         assert_eq!(config["outbounds"][1]["protocol"], "freedom");
+    }
+
+    #[test]
+    fn private_ranges_bypass_the_proxy() {
+        let link = parse_link("vless://u@example.com:443#N").expect("link");
+        let config = config(&link, &tun()).expect("config");
+        let rules = config["routing"]["rules"].as_array().expect("rules");
+
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0]["outboundTag"], "direct");
+        let ranges = rules[0]["ip"].as_array().expect("ranges");
+        assert!(ranges.iter().any(|value| value == "192.168.0.0/16"));
+        assert!(ranges.iter().any(|value| value == "10.0.0.0/8"));
+    }
+
+    #[test]
+    fn geoip_country_gets_its_own_rule() {
+        let link = parse_link("vless://u@example.com:443#N").expect("link");
+        let routing = RoutingOptions::parse("ru, CN");
+        let config = config_with_routing(&link, &tun(), &routing).expect("config");
+        let rules = config["routing"]["rules"].as_array().expect("rules");
+
+        assert_eq!(rules.len(), 3);
+        assert_eq!(rules[1]["ip"][0], "geoip:ru");
+        assert_eq!(rules[2]["ip"][0], "geoip:cn");
+        assert_eq!(rules[1]["outboundTag"], "direct");
+        assert_eq!(rules[2]["outboundTag"], "direct");
+    }
+
+    #[test]
+    fn tun_inbound_does_not_sniff() {
+        let link = parse_link("vless://u@example.com:443#N").expect("link");
+        let routing = RoutingOptions::parse("ru");
+        let config = config_with_routing(&link, &tun(), &routing).expect("config");
+
+        // `destOverride` would replace the destination IP with a domain, and an
+        // `ip` rule never matches a domain under `domainStrategy: "AsIs"`.
+        assert!(config["inbounds"][0].get("sniffing").is_none());
+        assert_eq!(config["routing"]["rules"][1]["ip"][0], "geoip:ru");
+    }
+
+    #[test]
+    fn routing_parse_normalizes_and_deduplicates() {
+        let routing = RoutingOptions::parse(" RU , geoip:cn,ru, ,toolongcode");
+        assert_eq!(
+            routing.direct_countries,
+            vec!["ru".to_string(), "cn".to_string()]
+        );
+    }
+
+    #[test]
+    fn routing_parse_drops_invalid_entries() {
+        assert!(RoutingOptions::parse("").is_empty());
+        assert!(RoutingOptions::parse("r").is_empty());
+        assert!(RoutingOptions::parse("r u").is_empty());
+        assert!(RoutingOptions::parse("ру").is_empty());
+        assert!(RoutingOptions::parse("a/b").is_empty());
     }
 }

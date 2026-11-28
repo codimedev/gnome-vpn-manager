@@ -51,4 +51,27 @@ for link in "${links[@]}"; do
 done
 
 ((fail == 0)) || exit 1
+
+# Split tunnelling references `geoip:xx`, which Xray loads from geoip.dat.
+geoip_asset=${XRAY_LOCATION_ASSET:-}
+for dir in /usr/share/xray /usr/local/share/xray /var/lib/nm-v2ray/geo; do
+    if [[ -z $geoip_asset && -f "$dir/geoip.dat" ]]; then
+        geoip_asset=$dir
+    fi
+done
+
+if [[ -n $geoip_asset ]]; then
+    geoip_link="vless://11111111-2222-3333-4444-555555555555@example.com:443?type=tcp&security=tls&sni=example.com#VLESS-GEOIP"
+    if XRAY_LOCATION_ASSET=$geoip_asset ./target/debug/nm-v2rayctl config --test --geoip ru "$geoip_link" \
+        >/dev/null 2>"$project_dir/target/xray-test.err"; then
+        echo "ok   VLESS-GEOIP"
+    else
+        echo "FAIL VLESS-GEOIP"
+        cat "$project_dir/target/xray-test.err"
+        exit 1
+    fi
+else
+    echo "skip: geoip.dat not found, split tunnelling not validated"
+fi
+
 echo "--- xray accepted every config"

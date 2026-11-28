@@ -72,6 +72,7 @@ sysusers_dir="$prefix/lib/sysusers.d"
 service_bin="$libexec_dir/nm-v2ray-service"
 helper_bin="$libexec_dir/nm-v2ray-helper"
 auth_dialog_bin="$libexec_dir/nm-v2ray-auth-dialog"
+approute_bin="$libexec_dir/nm-v2ray-approute"
 plugin_name_file="$vpn_dir/nm-v2ray-service.name"
 editor_lib="$nmlib_dir/libnm-vpn-plugin-v2ray-editor.so"
 dbus_policy="$dbus_dir/org.freedesktop.NetworkManager.v2ray.conf"
@@ -98,13 +99,15 @@ need_cmd() {
 build() {
     need_cmd cargo
     cargo build --release --locked --manifest-path "$project_dir/Cargo.toml" \
-        -p nm-v2ray-service -p nm-v2ray-helper -p nm-v2ray-editor -p nm-v2ray-auth-dialog
+        -p nm-v2ray-service -p nm-v2ray-helper -p nm-v2ray-editor -p nm-v2ray-auth-dialog \
+        -p nm-v2ray-approute
 }
 
 do_install() {
     local src="$project_dir/target/release"
 
     for file in "$src/nm-v2ray-service" "$src/nm-v2ray-helper" "$src/nm-v2ray-auth-dialog" \
+        "$src/nm-v2ray-approute" \
         "$src/libnm_v2ray_editor.so" "$project_dir/data/nm-v2ray-service.name" \
         "$project_dir/data/dbus/org.freedesktop.NetworkManager.v2ray.conf" \
         "$project_dir/data/systemd/nm-v2ray-helper.service" \
@@ -121,6 +124,7 @@ do_install() {
     as_root install -m755 "$src/nm-v2ray-service" "$destdir$service_bin"
     as_root install -m755 "$src/nm-v2ray-helper" "$destdir$helper_bin"
     as_root install -m755 "$src/nm-v2ray-auth-dialog" "$destdir$auth_dialog_bin"
+    as_root install -m755 "$src/nm-v2ray-approute" "$destdir$approute_bin"
     as_root install -m644 "$project_dir/data/nm-v2ray-service.name" "$destdir$plugin_name_file"
     as_root install -m755 "$src/libnm_v2ray_editor.so" "$destdir$editor_lib"
     as_root install -m644 "$project_dir/data/dbus/org.freedesktop.NetworkManager.v2ray.conf" \
@@ -153,8 +157,8 @@ do_uninstall() {
         as_root systemctl disable --now nm-v2ray-helper.service 2>/dev/null || true
     fi
     as_root rm -f "$destdir$service_bin" "$destdir$helper_bin" "$destdir$auth_dialog_bin" \
-        "$destdir$plugin_name_file" "$destdir$editor_lib" "$destdir$dbus_policy" \
-        "$destdir$helper_unit" "$destdir$sysusers_file"
+        "$destdir$approute_bin" "$destdir$plugin_name_file" "$destdir$editor_lib" \
+        "$destdir$dbus_policy" "$destdir$helper_unit" "$destdir$sysusers_file"
     echo "removed plugin files"
 
     if ((purge)); then
@@ -225,6 +229,9 @@ case $action in
         echo "      fully quit Settings (close all its windows) before reopening a VPN profile"
         if ! command -v xray >/dev/null 2>&1; then
             echo "warning: xray is not installed; connecting will fail until 'xray' (AUR) is installed" >&2
+        fi
+        if ! command -v nft >/dev/null 2>&1; then
+            echo "warning: nftables is not installed; per-application routing will be unavailable" >&2
         fi
         echo "open GNOME Settings -> Network -> VPN and add a 'V2Ray / Xray' connection"
         ;;

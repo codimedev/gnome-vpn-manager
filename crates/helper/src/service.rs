@@ -42,6 +42,83 @@ struct StatusResponse {
     subscriptions: Vec<String>,
 }
 
+#[derive(Serialize)]
+struct GeoipResponse {
+    ok: bool,
+    dir: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    updated_at: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+impl GeoipResponse {
+    fn ready(dir: &std::path::Path, updated_at: u64, error: Option<String>) -> Self {
+        Self {
+            ok: true,
+            dir: dir.display().to_string(),
+            updated_at: Some(updated_at),
+            error,
+        }
+    }
+
+    fn failure(dir: &std::path::Path, error: &str) -> Self {
+        Self {
+            ok: false,
+            dir: dir.display().to_string(),
+            updated_at: None,
+            error: Some(error.to_string()),
+        }
+    }
+}
+
+/// GeoIP databases change rarely; a weekly refresh keeps countries accurate
+/// without downloading 17 MB on every connection.
+const GEOIP_MAX_AGE: u64 = 7 * 24 * 60 * 60;
+
+/// Ensures `geoip.dat` exists and is fresh. Returns [`GeoipResponse`] as JSON.
+fn ensure_geoip_blocking(store: &Store) -> GeoipResponse {
+    let dir = store.geoip_dir();
+    let file = store.geoip_file();
+
+    if let Some(age) = store.geoip_age() {
+        if age < GEOIP_MAX_AGE {
+            return GeoipResponse::ready(&dir, now().saturating_sub(age), None);
+        }
+    }
+
+    let url = std::env::var("NM_V2RAY_GEOIP_URL")
+        .ok()
+        .filter(|url| !url.trim().is_empty())
+        .unwrap_or_else(|| fetch::DEFAULT_GEOIP_URL.to_string());
+
+    let error = match fetch::fetch_geoip(&url) {
+        Ok(data) => match store.save_geoip(&data) {
+            Ok(()) => {
+                tracing::info!(bytes = data.len(), "geoip.dat updated");
+                return GeoipResponse::ready(&dir, now(), None);
+            }
+            Err(error) => format!("cannot write geoip.dat: {error}"),
+        },
+        Err(error) => {
+            tracing::warn!("cannot download geoip.dat: {error}");
+            error.to_string()
+        }
+    };
+
+    // A stale database is better than no split tunnelling at all.
+    if file.is_file() {
+        tracing::warn!("using the cached geoip.dat: {error}");
+        return GeoipResponse::ready(
+            &dir,
+            now().saturating_sub(store.geoip_age().unwrap_or(0)),
+            Some(error),
+        );
+    }
+
+    GeoipResponse::failure(&dir, &error)
+}
+
 pub struct Helper {
     store: Arc<Store>,
     probe: ProbeConfig,
@@ -277,11 +354,38 @@ impl Helper {
         };
         serde_json::to_string(&response).unwrap_or_default()
     }
+
+    /// Makes `geoip.dat` available to Xray and returns the directory to pass as
+    /// `XRAY_LOCATION_ASSET`.
+    async fn ensure_geoip(&self) -> String {
+        let store = Arc::clone(&self.store);
+        let response = tokio::task::spawn_blocking(move || ensure_geoip_blocking(&store))
+            .await
+            .unwrap_or_else(|_| GeoipResponse::failure(std::path::Path::new(""), "internal error"));
+        serde_json::to_string(&response).unwrap_or_default()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cached_geoip_is_reused_without_downloading() {
+        let dir = std::env::temp_dir().join(format!("nmv2ray-geoip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Store::new(&dir);
+        store.save_geoip(b"\x0a fake").expect("save");
+
+        let response = ensure_geoip_blocking(&store);
+
+        assert!(response.ok);
+        assert_eq!(response.dir, store.geoip_dir().display().to_string());
+        assert!(response.updated_at.is_some());
+        assert!(response.error.is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn uplink_ignores_the_tunnel_route() {

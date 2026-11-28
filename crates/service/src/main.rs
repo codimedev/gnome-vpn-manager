@@ -6,6 +6,7 @@
 //! The plugin then implements `org.freedesktop.NetworkManager.VPN.Plugin`.
 
 mod activation;
+mod direct;
 mod engine;
 mod helper;
 mod plugin;

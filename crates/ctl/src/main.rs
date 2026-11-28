@@ -8,7 +8,9 @@
 //! nm-v2rayctl probe example.com:443 1.1.1.1:443
 //! ```
 
-use nm_v2ray_core::{parse_link, select, xray_config, Probe, TunOptions, DEFAULT_K};
+use nm_v2ray_core::{
+    parse_link, select, xray_config_with_routing, Probe, RoutingOptions, TunOptions, DEFAULT_K,
+};
 use nm_v2ray_probe::{probe_all, ProbeConfig, Target};
 
 fn main() {
@@ -34,7 +36,7 @@ fn print_usage() {
     println!("usage:");
     println!("  nm-v2rayctl select [--preferred ID] [--k FACTOR] ID=MS...");
     println!("  nm-v2rayctl probe HOST:PORT...");
-    println!("  nm-v2rayctl config [--test] <link>");
+    println!("  nm-v2rayctl config [--test] [--geoip CODES] <link>");
 }
 
 fn cmd_select(args: &[String]) -> i32 {
@@ -94,13 +96,24 @@ fn cmd_select(args: &[String]) -> i32 {
 
 fn cmd_config(args: &[String]) -> i32 {
     let mut test = false;
+    let mut geoip: Option<String> = None;
     let mut link = None;
 
-    for arg in args {
-        match arg.as_str() {
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
             "--test" => test = true,
+            "--geoip" => {
+                index += 1;
+                let Some(value) = args.get(index) else {
+                    eprintln!("--geoip requires a comma-separated country list");
+                    return 2;
+                };
+                geoip = Some(value.clone());
+            }
             other => link = Some(other.to_string()),
         }
+        index += 1;
     }
 
     let Some(link) = link else {
@@ -113,7 +126,8 @@ fn cmd_config(args: &[String]) -> i32 {
         return 2;
     };
 
-    let config = match xray_config(&parsed, &TunOptions::default()) {
+    let routing = RoutingOptions::parse(geoip.as_deref().unwrap_or_default());
+    let config = match xray_config_with_routing(&parsed, &TunOptions::default(), &routing) {
         Ok(config) => config,
         Err(error) => {
             eprintln!("cannot build the config: {error}");

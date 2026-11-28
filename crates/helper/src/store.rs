@@ -36,6 +36,14 @@ pub fn now() -> u64 {
         .unwrap_or(0)
 }
 
+/// Unique-enough suffix for temporary files written by concurrent tasks.
+fn nonce() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0)
+}
+
 pub struct Store {
     dir: PathBuf,
 }
@@ -72,6 +80,43 @@ impl Store {
     /// editor can show real numbers while the tunnel is up.
     pub fn probe_file(&self, id: &str) -> PathBuf {
         self.dir.join(format!("probe-{}.json", Self::safe_name(id)))
+    }
+
+    /// Directory handed to Xray as `XRAY_LOCATION_ASSET`.
+    pub fn geoip_dir(&self) -> PathBuf {
+        self.dir.join("geo")
+    }
+
+    pub fn geoip_file(&self) -> PathBuf {
+        self.geoip_dir().join("geoip.dat")
+    }
+
+    /// Age of the cached GeoIP database in seconds, if it exists.
+    pub fn geoip_age(&self) -> Option<u64> {
+        let modified = fs::metadata(self.geoip_file()).ok()?.modified().ok()?;
+        modified.elapsed().ok().map(|age| age.as_secs())
+    }
+
+    /// Stores `geoip.dat` atomically, so Xray never sees a partial file.
+    pub fn save_geoip(&self, data: &[u8]) -> std::io::Result<()> {
+        let dir = self.geoip_dir();
+        fs::create_dir_all(&dir)?;
+
+        let tmp = dir.join(format!("geoip.dat.{}.{}.tmp", std::process::id(), nonce()));
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+
+        let mut file = options.open(&tmp)?;
+        file.write_all(data)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&tmp, self.geoip_file())?;
+        Ok(())
     }
 
     pub fn load_json<T: serde::de::DeserializeOwned>(&self, path: &Path) -> Option<T> {
@@ -196,6 +241,24 @@ mod tests {
             .expect("save");
         let loaded: serde_json::Value = store.load_json(&path).expect("load");
         assert_eq!(loaded["measured_at"], 1);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stores_geoip_atomically() {
+        let dir = std::env::temp_dir().join(format!("nmv2ray-geoip-{}", stable_id("geoip")));
+        let _ = fs::remove_dir_all(&dir);
+        let store = Store::new(&dir);
+
+        assert_eq!(store.geoip_age(), None);
+        store.save_geoip(b"\x0a\x01x").expect("save");
+        assert_eq!(
+            fs::read(store.geoip_file()).expect("read"),
+            b"\x0a\x01x".to_vec()
+        );
+        assert!(store.geoip_age().is_some());
+        assert_eq!(store.geoip_dir(), dir.join("geo"));
 
         let _ = fs::remove_dir_all(&dir);
     }

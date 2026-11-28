@@ -18,6 +18,12 @@ pub struct VpnProfile {
     pub connection_uuid: Option<String>,
     /// Engine binary override from the profile.
     pub engine_path: Option<String>,
+    /// Split tunnelling: route traffic to `geoip_country` outside the tunnel.
+    pub geoip_bypass: bool,
+    /// GeoIP country code for [`Self::geoip_bypass`], lowercase (`ru`, `cn`).
+    pub geoip_country: Option<String>,
+    /// Executable names whose traffic bypasses the tunnel.
+    pub direct_apps: Vec<String>,
     /// Comes from `vpn.secrets`; never logged.
     pub subscription_url: Option<String>,
 }
@@ -59,6 +65,10 @@ impl VpnProfile {
             preferred_server: non_empty(data.get(keys::PREFERRED_SERVER)),
             connection_uuid,
             engine_path: non_empty(data.get(keys::ENGINE_PATH)),
+            geoip_bypass: nm_v2ray_nm::parse_bool(data.get(keys::GEOIP_BYPASS).map(String::as_str)),
+            geoip_country: non_empty(data.get(keys::GEOIP_COUNTRY))
+                .map(|value| value.to_ascii_lowercase()),
+            direct_apps: split_list(data.get(keys::DIRECT_APPS)),
             k_factor: data
                 .get(keys::K_FACTOR)
                 .and_then(|value| value.parse::<f64>().ok())
@@ -76,6 +86,21 @@ fn non_empty(value: Option<&String>) -> Option<String> {
     value
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
+}
+
+/// Parses a comma-separated list, keeping the order and dropping duplicates.
+fn split_list(value: Option<&String>) -> Vec<String> {
+    let mut items: Vec<String> = Vec::new();
+    let Some(value) = value else {
+        return items;
+    };
+    for item in value.split(',') {
+        let item = item.trim();
+        if !item.is_empty() && !items.iter().any(|existing| existing == item) {
+            items.push(item.to_string());
+        }
+    }
+    items
 }
 
 fn value_as_string(value: &OwnedVariant) -> Option<String> {
@@ -211,6 +236,48 @@ mod tests {
         ))
         .expect_err("must reject");
         assert!(matches!(error, ProfileError::WrongServiceType(_)));
+    }
+
+    #[test]
+    fn parses_geoip_bypass() {
+        let profile = VpnProfile::from_settings(&settings(
+            &[(keys::GEOIP_BYPASS, "true"), (keys::GEOIP_COUNTRY, " RU ")],
+            &[],
+            nm_v2ray_nm::VPN_SERVICE,
+        ))
+        .expect("profile");
+
+        assert!(profile.geoip_bypass);
+        assert_eq!(profile.geoip_country.as_deref(), Some("ru"));
+    }
+
+    #[test]
+    fn geoip_is_off_without_the_flag() {
+        let profile = VpnProfile::from_settings(&settings(
+            &[(keys::GEOIP_BYPASS, "false"), (keys::GEOIP_COUNTRY, "ru")],
+            &[],
+            nm_v2ray_nm::VPN_SERVICE,
+        ))
+        .expect("profile");
+
+        assert!(!profile.geoip_bypass);
+        // The country is kept, so turning the switch back on does not lose it.
+        assert_eq!(profile.geoip_country.as_deref(), Some("ru"));
+    }
+
+    #[test]
+    fn parses_direct_apps() {
+        let profile = VpnProfile::from_settings(&settings(
+            &[(keys::DIRECT_APPS, " firefox, telegram-desktop,firefox ,,")],
+            &[],
+            nm_v2ray_nm::VPN_SERVICE,
+        ))
+        .expect("profile");
+
+        assert_eq!(
+            profile.direct_apps,
+            vec!["firefox".to_string(), "telegram-desktop".to_string()]
+        );
     }
 
     #[test]

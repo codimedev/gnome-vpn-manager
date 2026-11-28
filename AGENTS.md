@@ -36,6 +36,7 @@ crates/nm/          NetworkManager constants and profile keys
 crates/probe/       TCP latency measurement (SO_BINDTODEVICE support)
 crates/service/     nm-v2ray-service: D-Bus VPN plugin + Xray engine lifecycle
 crates/helper/      nm-v2ray-helper: subscriptions, cache, probing (systemd)
+crates/approute/    nm-v2ray-approute: per-application cgroup/nftables worker
 crates/editor/      GTK4 editor: shim/shim.c (GObject ABI) + src/lib.rs (UI)
 crates/auth-dialog/ nm-v2ray-auth-dialog: replies to gnome-shell's secret agent
 crates/ctl/         nm-v2rayctl: debugging CLI
@@ -89,6 +90,18 @@ root and is not part of CI.
 - **Probes must bypass an active tunnel** (`SO_BINDTODEVICE` to the physical
   uplink), otherwise every server reads ~1 ms.
 - **English only** in everything that is committed.
+- **GeoIP data is fetched by the helper**, never by the root plugin process. The
+  helper returns its directory over D-Bus; the service copies `geoip.dat` into
+  `/run/nm-v2ray-<uuid>` and passes *that* directory to Xray as
+  `XRAY_LOCATION_ASSET`, because the engine runs without `CAP_DAC_OVERRIDE` and
+  cannot read the helper's 0700 state directory.
+- **Per-application routing runs outside the plugin.** NetworkManager sets
+  `ProtectControlGroups=yes`, so the plugin cannot create cgroups; the work runs
+  in the transient `nm-v2ray-apps-<uuid>` unit, which has `Delegate=yes` and
+  creates its cgroup below the unit (`...service/direct`) instead of in the
+  root cgroup. Teardown order matters: nftables resolves the `socket cgroupv2`
+  path to a numeric ID when the table is loaded, so the table must be deleted
+  before the cgroup is removed.
 
 ## Development workflow
 

@@ -1,0 +1,16 @@
+[package]
+name = "nm-v2ray-approute"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "nm-v2ray-approute"
+path = "src/main.rs"
+
+[dependencies]
+libc = "0.2"
+thiserror.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

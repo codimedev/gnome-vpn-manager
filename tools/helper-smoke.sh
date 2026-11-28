@@ -23,6 +23,14 @@ trojan://pass@127.0.0.1:1#Closed%20Port
 ss://YWVzLTI1Ni1nY206cGFzcw==@127.0.0.1:2#Also%20Closed
 EOF
 
+# A stand-in for geoip.dat: the helper only checks the protobuf magic byte and
+# a plausible size, so the smoke test does not need the real 17 MB download.
+python3 - "$serve/geoip.dat" <<'PY'
+import sys
+with open(sys.argv[1], "wb") as f:
+    f.write(b"\x0a" + b"\x00" * (1024 * 1024))
+PY
+
 service_pid=
 bus_pid=
 http_pid=
@@ -42,7 +50,8 @@ address=${bus[0]}
 bus_pid=${bus[1]}
 export DBUS_SYSTEM_BUS_ADDRESS="$address"
 
-NM_V2RAY_STATE_DIR="$state" "$bin" 2>"$work/helper.log" &
+NM_V2RAY_STATE_DIR="$state" NM_V2RAY_GEOIP_URL="http://127.0.0.1:$port/geoip.dat" \
+    "$bin" 2>"$work/helper.log" &
 service_pid=$!
 
 name=org.freedesktop.NetworkManager.v2ray.Helper
@@ -92,6 +101,19 @@ check "Probe marks closed ports unreachable ($unreachable)" "[[ $unreachable -eq
 status=$(call GetStatus)
 subs=$(python3 -c "import json,sys; print(len(json.load(sys.stdin)['subscriptions']))" <<<"$status")
 check "GetStatus lists cached subscriptions ($subs)" "[[ $subs -eq 1 ]]"
+
+geoip=$(call EnsureGeoip)
+geoip_ok=$(python3 -c "import json,sys; print(json.load(sys.stdin)['ok'])" <<<"$geoip")
+check "EnsureGeoip downloads geoip.dat" "[[ $geoip_ok == True ]]"
+check "geoip.dat is cached" "[[ -f $state/geo/geoip.dat ]]"
+geoip_mode=$(stat -c %a "$state/geo/geoip.dat")
+check "geoip.dat is 0600 (got $geoip_mode)" "[[ $geoip_mode == 600 ]]"
+
+# A fresh cache must be used without touching the network.
+rm -f "$serve/geoip.dat"
+geoip_cached=$(call EnsureGeoip)
+geoip_cached_ok=$(python3 -c "import json,sys; print(json.load(sys.stdin)['ok'])" <<<"$geoip_cached")
+check "EnsureGeoip reuses the cached database" "[[ $geoip_cached_ok == True ]]"
 
 cache_file="$state/$sub_id.json"
 check "cache file exists" "[[ -f $cache_file ]]"
