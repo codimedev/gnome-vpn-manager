@@ -1,127 +1,168 @@
-# Техническое задание: NetworkManager-v2ray
+# Specification: NetworkManager-v2ray
 
-**Версия:** 0.1 — проект требований
+**Version:** 0.1 — requirements draft
 
-## 1. Цель
+> Implementation status: stages 1–4 are implemented (see `README.md`). This
+> document remains the requirements baseline and is intentionally written as a
+> specification, not as a description of the current code.
 
-Разработать системный VPN-плагин для Linux, интегрирующий V2Ray/Xray с NetworkManager и стандартным интерфейсом GNOME. Пользователь должен управлять подключением без необходимости открывать отдельное приложение.
+## 1. Goal
 
-## 2. Интеграция с GNOME
+Build a system VPN plugin for Linux that integrates V2Ray/Xray with
+NetworkManager and the standard GNOME interface. The user must be able to manage
+the connection without opening a separate application.
 
-- Quick Settings → VPN: стандартный переключатель подключения Smart Connect.
-- Settings → Network → VPN: список профилей, подключение, отключение, редактирование и удаление.
-- Add VPN: новый тип V2Ray / Xray рядом с WireGuard и импортом из файла.
-- Редактор VPN-профиля на GTK4.
-- Отображение реального состояния подключения средствами NetworkManager.
-- Не изменять исходный код GNOME Shell и GNOME Settings в базовой версии.
+## 2. GNOME integration
 
-Стандартное быстрое меню отображает профиль, а не произвольный список серверов внутри подписки. Отображение имени текущего сервера и задержки непосредственно в быстром меню — необязательное расширение проекта, требующее отдельной проверки возможностей GNOME Shell.
+- Quick Settings → VPN: the standard toggle for the Smart Connect profile.
+- Settings → Network → VPN: profile list, connect, disconnect, edit and delete.
+- Add VPN: a new V2Ray / Xray type next to WireGuard and file import.
+- A GTK4 VPN profile editor.
+- Connection state shown through NetworkManager.
+- Do not modify GNOME Shell or GNOME Settings source code in the base version.
 
-## 3. Подписки и серверы
+The standard quick menu shows a profile, not an arbitrary server list inside a
+subscription. Showing the current server name and latency directly in the quick
+menu is an optional extension that requires a separate feasibility check of
+GNOME Shell capabilities.
 
-- Поддержка нескольких подписок и не менее 50 серверов в каждой; целевой тестовый объём — 100 серверов.
-- Добавление, редактирование, удаление и ручное обновление подписок.
-- Импорт конфигураций; форматы подписок и совместимые протоколы уточняются при реализации. Предварительный список: VMess, VLESS, Trojan, Shadowsocks.
-- Одна подписка может использоваться одним профилем Smart Connect.
-- Список серверов в редакторе профиля: имя, страна (если известна), протокол, последняя измеренная задержка и доступность.
-- Поиск, сортировка по задержке, группировка по странам, избранное.
-- Выбор одного предпочитаемого сервера для каждого профиля Smart Connect.
-- Избранные серверы при необходимости могут экспортироваться в отдельные профили NetworkManager для ручного подключения; это дополнительная функция.
-- При обновлении подписки сохранять выбор предпочитаемого сервера, если его идентификатор сохранился; иначе явно уведомлять об отсутствии сервера.
+## 3. Subscriptions and servers
+
+- Support multiple subscriptions with at least 50 servers each; the target test
+  volume is 100 servers.
+- Add, edit, delete and manually refresh subscriptions.
+- Configuration import; subscription formats and supported protocols are
+  refined during implementation. Preliminary list: VMess, VLESS, Trojan,
+  Shadowsocks.
+- One subscription may be used by one Smart Connect profile.
+- Server list in the profile editor: name, country (when known), protocol, last
+  measured latency and availability.
+- Search, sorting by latency, grouping by country, favourites.
+- One preferred server per Smart Connect profile.
+- Favourite servers may optionally be exported as separate NetworkManager
+  profiles for manual connections; this is an additional feature.
+- When a subscription is refreshed, keep the preferred server if its identifier
+  still exists; otherwise explicitly report that the server is gone.
 
 ## 4. Smart Connect
 
-### 4.1. Основное требование
+### 4.1. Core requirement
 
-При каждом подключении проверять задержку всех серверов выбранной подписки, включая предпочитаемый. Выбирать доступный предпочитаемый сервер, если его задержка не превышает удвоенную минимальную задержку. В противном случае выбирать доступный сервер с минимальной задержкой.
+On every connection, measure the latency of all servers in the selected
+subscription, including the preferred one. Choose the preferred server when it is
+available and its latency does not exceed twice the minimum latency. Otherwise
+choose the available server with the minimum latency.
 
-Обозначения:
+Notation:
 
-- `P_min` — минимальная измеренная задержка доступных серверов;
-- `P_preferred` — задержка предпочитаемого сервера;
-- `K = 2.0` — коэффициент допустимого превышения.
+- `P_min` — minimum measured latency among available servers;
+- `P_preferred` — latency of the preferred server;
+- `K = 2.0` — allowed exceedance factor.
 
-Условие выбора предпочитаемого: `P_preferred <= K * P_min`. Равенство включается.
+Preferred-server condition: `P_preferred <= K * P_min`. Equality is included.
 
-### 4.2. Примеры приёмки
+### 4.2. Acceptance examples
 
-| Минимальная задержка | Предпочитаемый | Результат |
+| Minimum latency | Preferred | Result |
 |---:|---:|---|
-| 25 мс | 40 мс | Предпочитаемый |
-| 25 мс | 50 мс | Предпочитаемый |
-| 25 мс | 51 мс | Самый быстрый |
-| 25 мс | Недоступен | Самый быстрый |
-| 25 мс | Не задан | Самый быстрый |
-| Нет доступных | Недоступен | Ошибка подключения |
+| 25 ms | 40 ms | Preferred |
+| 25 ms | 50 ms | Preferred |
+| 25 ms | 51 ms | Fastest |
+| 25 ms | Unavailable | Fastest |
+| 25 ms | Not set | Fastest |
+| No servers available | Unavailable | Connection error |
 
-### 4.3. Измерения и поведение
+### 4.3. Measurements and behaviour
 
-- Выполнять новую проверку при каждой попытке подключения, не заменяя её ранее сохранёнными результатами.
-- Предпочтительный показатель — задержка проверки работоспособности прокси-соединения; ICMP сам по себе не подтверждает доступность прокси-службы.
-- Предварительные параметры: 16–32 параллельные проверки, до 2 секунд на отдельное измерение, 3 измерения на сервер, медиана успешных измерений. Конкретные параметры и общий тайм-аут подлежат тестированию.
-- Недоступные серверы исключаются из выбора. При равенстве задержек использовать стабильный порядок, отдавая предпочтение предпочитаемому серверу.
-- Во время проверки показывать состояние подключения; отключение отменяет незавершённую операцию.
-- Если выбранный сервер не подключился, предлагается ограниченная повторная попытка с другими доступными серверами; при исчерпании кандидатов сообщить об ошибке.
-- Не переключать работающий сервер автоматически только из-за изменения задержки.
-- Коэффициент 2.0 используется по умолчанию; возможность его изменения в расширенных настройках — предлагаемая функция.
+- Perform a fresh check on every connection attempt; never substitute
+  previously stored results.
+- The preferred metric is the latency of a proxy connection health check; ICMP
+  alone does not confirm that the proxy service is reachable.
+- Preliminary parameters: 16–32 parallel checks, up to 2 seconds per
+  measurement, 3 measurements per server, median of successful measurements.
+  The exact parameters and the overall timeout are subject to testing.
+- Unavailable servers are excluded from selection. On equal latencies use a
+  stable order, preferring the preferred server.
+- Show the connection state while checking; disconnecting cancels the
+  unfinished operation.
+- If the selected server fails to connect, offer a limited retry with other
+  available servers; when candidates are exhausted, report an error.
+- Do not switch a working server automatically just because latency changed.
+- The factor 2.0 is the default; making it configurable in advanced settings is
+  a proposed feature.
 
-## 5. Интерфейс редактора
+## 5. Editor interface
 
-| Раздел | Элементы |
+| Section | Elements |
 |---|---|
-| Connection | Имя профиля, режим Smart Connect, предпочитаемый сервер |
-| Subscription | Источник подписки, количество серверов, обновление |
-| Servers | Поиск, группировка, сортировка, избранное, задержка, доступность |
-| Advanced | Дополнительные параметры проверок и диагностики |
+| Connection | Profile name, Smart Connect mode, preferred server |
+| Subscription | Subscription source, number of servers, refresh |
+| Servers | Search, grouping, sorting, favourites, latency, availability |
+| Advanced | Additional check and diagnostics parameters |
 
-Предусмотреть состояния: загрузка, пустая подписка, проверка, подключение, подключено, отключение, ошибка. Соблюдать стандартный внешний вид GNOME, светлую и тёмную темы, клавиатурную навигацию.
+Provide states: loading, empty subscription, checking, connecting, connected,
+disconnecting, error. Follow the standard GNOME look, light and dark themes, and
+keyboard navigation.
 
-## 6. Предлагаемая архитектура
+## 6. Proposed architecture
 
-- GNOME Shell и GNOME Settings — штатный пользовательский интерфейс.
-- NetworkManager — жизненный цикл профилей и состояние подключения.
-- `nm-v2ray-service` — сервис VPN-плагина, управление подключением и выбором сервера.
-- Модуль редактора VPN на GTK4 — настройки профилей и подписок.
-- V2Ray/Xray-core — сетевое ядро.
-- Механизм обработки системного трафика, маршрутизации и DNS — отдельный компонент, совместимость которого необходимо подтвердить прототипом.
+- GNOME Shell and GNOME Settings are the stock user interface.
+- NetworkManager owns the profile lifecycle and connection state.
+- `nm-v2ray-service` — the VPN plugin service: connection management and server
+  selection.
+- A GTK4 VPN editor module — profile and subscription settings.
+- V2Ray/Xray-core — the network core.
+- System traffic handling, routing and DNS — a separate component whose
+  compatibility must be confirmed by a prototype.
 
-Предлагаемый стек: C, GLib/GIO, libnm, D-Bus, GTK4, Meson, Ninja. Имена компонентов и конкретный ABI плагина уточняются по целевым версиям NetworkManager и GNOME.
+Proposed stack: C, GLib/GIO, libnm, D-Bus, GTK4, Meson, Ninja. Component names
+and the exact plugin ABI are refined against the target NetworkManager and GNOME
+versions.
 
-## 7. Надёжность и конфиденциальность
+## 7. Reliability and privacy
 
-- Не записывать в журналы секреты, ключи и полные URL подписок.
-- Использовать штатные механизмы хранения секретов NetworkManager, где применимо.
-- Проверять входные конфигурации, обрабатывать ошибки сети и некорректные подписки.
-- При отключении или ошибке очищать ресурсы и восстанавливать изменённые сетевые настройки.
-- Проверить отсутствие неожиданных утечек DNS и трафика; ограничения поведения явно документировать.
-- Не сообщать об успешном подключении до подтверждения готовности сетевого компонента.
+- Never write secrets, keys or full subscription URLs to logs.
+- Use the standard NetworkManager secret storage mechanisms where applicable.
+- Validate input configurations; handle network errors and malformed
+  subscriptions.
+- On disconnect or error, clean up resources and restore modified network
+  settings.
+- Verify that there are no unexpected DNS or traffic leaks; document behavioural
+  limitations explicitly.
+- Do not report a successful connection before the network component is
+  confirmed ready.
 
-## 8. Этапы разработки
+## 8. Development stages
 
-1. Проверка совместимости целевых версий GNOME, NetworkManager и ядра.
-2. Прототип регистрации VPN-типа и GTK4-редактора.
-3. Интеграция жизненного цикла VPN и сетевого ядра.
-4. Управление подписками и серверным списком.
-5. Реализация Smart Connect и тестов алгоритма.
-6. Обработка ошибок, диагностика, тестирование и упаковка.
+1. Verify compatibility of the target GNOME, NetworkManager and kernel versions.
+2. Prototype the VPN type registration and the GTK4 editor.
+3. Integrate the VPN lifecycle with the network core.
+4. Subscription and server list management.
+5. Implement Smart Connect and the algorithm tests.
+6. Error handling, diagnostics, testing and packaging.
 
-## 9. Критерии готовности MVP
+## 9. MVP acceptance criteria
 
-- Новый VPN-тип виден в Add VPN.
-- Созданный профиль виден в Network и Quick Settings.
-- Подключение и отключение работают через штатный переключатель.
-- Подписка с 50+ серверами доступна в редакторе с поиском и выбором предпочитаемого сервера.
-- Каждое новое подключение запускает проверку всех серверов.
-- Все примеры выбора из раздела 4.2 проходят автоматизированные тесты.
-- Недоступность всех серверов корректно отображается как ошибка.
-- Отмена подключения и отключение не оставляют запущенных лишних процессов или изменённых сетевых настроек.
+- The new VPN type is visible in Add VPN.
+- A created profile is visible in Network and in Quick Settings.
+- Connect and disconnect work through the standard toggle.
+- A subscription with 50+ servers is available in the editor with search and
+  preferred-server selection.
+- Every new connection triggers a check of all servers.
+- All selection examples from section 4.2 pass automated tests.
+- All servers being unavailable is reported correctly as an error.
+- Cancelling a connection and disconnecting leave no stray processes or modified
+  network settings.
 
-## 10. Открытые вопросы
+## 10. Open questions
 
-- Дистрибутив Linux, версии GNOME и NetworkManager пока неизвестны.
-- Конкретный формат подписки и необходимый набор протоколов не подтверждены.
-- Необходимо выбрать сетевое ядро и проверить совместимость системной обработки трафика.
-- Дополнительное расширение GNOME Shell не входит в обязательный MVP.
-- Параметры измерений, повторных попыток и упаковки предложены предварительно, а не утверждены пользователем.
+- The Linux distribution, GNOME and NetworkManager versions were initially
+  unknown (resolved in practice: Arch Linux, GNOME 51, NetworkManager 1.58).
+- The exact subscription format and the required protocol set are not confirmed.
+- A network core must be chosen and system traffic handling verified.
+- An additional GNOME Shell extension is not part of the mandatory MVP.
+- Measurement, retry and packaging parameters are proposals, not user-approved
+  decisions.
 
-Документ описывает требования и проектные решения, а не подтверждённую работоспособность готового плагина.
+This document describes requirements and design decisions, not confirmed
+functionality of a finished plugin.
