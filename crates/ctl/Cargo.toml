@@ -1,0 +1,15 @@
+[package]
+name = "nm-v2ray-ctl"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "nm-v2rayctl"
+path = "src/main.rs"
+
+[dependencies]
+nm-v2ray-core.workspace = true
+nm-v2ray-probe.workspace = true
+serde_json.workspace = true

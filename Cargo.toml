@@ -1,12 +1,31 @@
 [workspace]
-members = ["src/common", "src/daemon", "src/settings"]
-default-members = ["src/common", "src/daemon"]
 resolver = "2"
+members = [
+  "crates/core",
+  "crates/nm",
+  "crates/probe",
+  "crates/service",
+  "crates/helper",
+  "crates/editor",
+  "crates/auth-dialog",
+  "crates/ctl",
+]
 
 [workspace.package]
+version = "0.1.0"
 edition = "2021"
+rust-version = "1.85"
+license = "GPL-3.0-or-later"
 
 [workspace.dependencies]
-vpn-common = { path = "src/common" }
+nm-v2ray-core = { path = "crates/core" }
+nm-v2ray-nm = { path = "crates/nm" }
+nm-v2ray-probe = { path = "crates/probe" }
+thiserror = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+base64 = "0.23"
+zbus = { version = "6", features = ["tokio"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }

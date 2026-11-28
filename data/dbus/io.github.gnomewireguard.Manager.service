@@ -1,5 +1,0 @@
-[D-BUS Service]
-Name=io.github.gnomewireguard.Manager
-Exec=/usr/bin/false
-User=root
-SystemdService=vpn-manager.service

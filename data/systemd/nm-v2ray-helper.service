@@ -1,0 +1,41 @@
+[Unit]
+Description=nm-v2ray subscription and latency helper
+Documentation=https://github.com/example/gnome-vpn-manager
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/libexec/nm-v2ray-helper
+User=nm-v2ray
+Group=nm-v2ray
+
+# /var/lib/nm-v2ray belongs to the helper user. /run/nm-v2ray is created by the
+# VPN plugin (root) for the Xray configs and is not needed here.
+StateDirectory=nm-v2ray
+StateDirectoryMode=0700
+
+# SO_BINDTODEVICE, so probes bypass an active VPN tunnel.
+AmbientCapabilities=CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_RAW
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+
+Restart=on-failure
+RestartSec=2s
+
+[Install]
+WantedBy=multi-user.target

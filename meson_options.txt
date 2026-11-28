@@ -1,4 +1,0 @@
-option('daemon', type: 'boolean', value: true, description: 'Build and install the system service')
-option('settings', type: 'boolean', value: true, description: 'Build and install the GTK settings application')
-option('extension', type: 'boolean', value: true, description: 'Install the GNOME Shell extension')
-option('systemd_unit_dir', type: 'string', value: '', description: 'Override the systemd system unit directory')

@@ -1,0 +1,22 @@
+[package]
+name = "nm-v2ray-editor"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+name = "nm_v2ray_editor"
+crate-type = ["cdylib"]
+
+[dependencies]
+nm-v2ray-core.workspace = true
+nm-v2ray-nm.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+gtk = { package = "gtk4", version = "0.11", features = ["unsafe-assume-initialized"] }
+adw = { package = "libadwaita", version = "0.9", features = ["v1_5"] }
+
+[build-dependencies]
+cc = "1"
+pkg-config = "0.3"

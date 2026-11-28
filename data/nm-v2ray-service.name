@@ -1,0 +1,23 @@
+[VPN Connection]
+name=v2ray
+service=org.freedesktop.NetworkManager.v2ray
+program=/usr/libexec/nm-v2ray-service
+supports-multiple-connections=true
+supports-ipv6=true
+
+# GNOME Settings creates user-owned ("private") connections, and NetworkManager
+# refuses to activate those unless the plugin declares this.
+#
+# INVARIANT: the service must never open a filesystem path taken from the
+# connection profile, because it runs as root. This plugin only reads the
+# subscription URL (a secret) and writes its own config under /run/nm-v2ray.
+supports-safe-private-file-access=true
+
+[GNOME]
+# gnome-shell spawns this when NetworkManager asks the secret agent for this
+# service type. Without it the request hangs for 25 seconds and the profile
+# editor shows an endless spinner.
+auth-dialog=/usr/libexec/nm-v2ray-auth-dialog
+
+[libnm]
+plugin=libnm-vpn-plugin-v2ray-editor.so

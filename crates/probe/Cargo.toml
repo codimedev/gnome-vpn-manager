@@ -1,0 +1,10 @@
+[package]
+name = "nm-v2ray-probe"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+nm-v2ray-core.workspace = true
+socket2 = { version = "0.6", features = ["all"] }

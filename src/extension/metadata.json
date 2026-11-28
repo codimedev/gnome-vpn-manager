@@ -1,6 +1,0 @@
-{
-  "uuid": "wireguard-manager@gnomewireguard.github.io",
-  "name": "WireGuard Manager",
-  "description": "Manage existing WireGuard connections from Quick Settings.",
-  "shell-version": ["51"]
-}
