@@ -1,4 +1,4 @@
-//! Server selection for "Smart Connect" (specification section 4).
+//! Server selection for "Smart Connect".
 //!
 //! The preferred server wins when its latency does not exceed `K` times the
 //! latency of the fastest available server:
@@ -92,7 +92,7 @@ impl fmt::Display for Selection {
     }
 }
 
-/// Picks a server according to section 4.1 of the specification.
+/// Picks a server according to the Smart Connect rule.
 ///
 /// Unavailable servers are ignored. Ties are resolved in favour of the
 /// preferred server, then by input order (stable).
@@ -151,7 +151,7 @@ mod tests {
         Probe::reachable(id, latency)
     }
 
-    /// Acceptance table from specification section 4.2.
+    /// Acceptance table for the selection rule.
     #[test]
     fn acceptance_table() {
         let probes = |min: u32, pref: Option<u32>| {

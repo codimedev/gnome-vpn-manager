@@ -1,8 +1,7 @@
 /// Median of the successful measurements.
 ///
-/// An even number of samples is averaged (rounded down), which is what the
-/// specification asks for: 3 measurements per server, median of the successful
-/// ones.
+/// An even number of samples is averaged (rounded down), matching the
+/// selection rule: 3 measurements per server, median of the successful ones.
 pub fn median(values: &[u32]) -> Option<u32> {
     if values.is_empty() {
         return None;

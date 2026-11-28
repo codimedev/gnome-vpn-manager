@@ -8,7 +8,7 @@ Guidance for AI agents and human contributors working on this repository.
 rule, not a preference:
 
 - user-visible UI strings (GTK4/libadwaita labels, subtitles, tooltips, dialogs);
-- documentation: `README.md`, the specification, this file, comments in
+- documentation: `README.md`, this file, comments in
   `PKGBUILD`, `install.sh` and the scripts under `tools/`;
 - code comments and doc comments;
 - log messages, error messages and test names;

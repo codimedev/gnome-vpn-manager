@@ -2,8 +2,9 @@
 //!
 //! A TCP connect (optionally followed by a TLS handshake) to the server
 //! endpoint is the first approximation of "is the proxy actually reachable".
-//! ICMP alone is explicitly not enough for the specification, and a full
-//! handshake against the proxy protocol is the follow-up step.
+//! ICMP alone is not enough: it does not prove that the proxy service is
+//! reachable. A full handshake against the proxy protocol is the follow-up
+//! step.
 //!
 //! Stage 1 is synchronous on purpose: no async runtime, no root, testable
 //! against a local `TcpListener`.
